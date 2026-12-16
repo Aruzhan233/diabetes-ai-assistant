@@ -1,0 +1,36 @@
+flowchart TB
+    user[User]
+    mobile[Flutter mobile application<br/>PLANNED - mobile/pubspec.yaml is absent]
+    user --> mobile
+
+    subgraph compose[Docker Compose environment]
+        direction TB
+
+        subgraph backend_container[Backend container: diabetes_api]
+            direction TB
+            api[FastAPI application<br/>Uvicorn listens on 0.0.0.0:8000]
+            alembic[Alembic CLI and migration files<br/>Manual command; not run automatically at startup]
+        end
+
+        subgraph postgres_container[Database container: diabetes_db]
+            direction TB
+            postgres[(PostgreSQL 16<br/>Database: diabetes_db<br/>Container port: 5432)]
+            volume[(Persistent Docker volume<br/>postgres_data)]
+            postgres -->|Persistent data mount| volume
+        end
+
+        api -->|SQLAlchemy / PostgreSQL<br/>Compose service db:5432| postgres
+        alembic -.->|Manual: docker compose exec backend alembic upgrade head| postgres
+    end
+
+    mobile -.->|Planned HTTP/REST| host_api[Docker host API endpoint :8000]
+    host_api -->|Published port mapping 8000:8000| api
+    host_db[Docker host database endpoint :5432] -->|Published port mapping 5432:5432| postgres
+
+    classDef implemented fill:#e8f5e9,stroke:#2e7d32,color:#1b5e20
+    classDef planned fill:#fff8e1,stroke:#ef6c00,color:#8d4e00,stroke-dasharray:5 5
+    classDef external fill:#e3f2fd,stroke:#1565c0,color:#0d47a1
+
+    class api,alembic,postgres,volume implemented
+    class mobile planned
+    class user,host_api,host_db external
