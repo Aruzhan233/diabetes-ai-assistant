@@ -1,0 +1,158 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+      - 'feature/**'
+
+permissions:
+  contents: read
+
+jobs:
+  python-lint:
+    name: Python lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install backend development dependencies
+        run: python -m pip install -r backend/requirements-dev.txt
+
+      - name: Run Ruff lint
+        run: ruff check backend
+
+      - name: Check Ruff formatting
+        run: ruff format --check backend
+
+  backend-tests:
+    name: Backend tests with PostgreSQL
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: diabetes_test
+          POSTGRES_USER: diabetes_test_user
+          POSTGRES_PASSWORD: ci_test_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U diabetes_test_user -d diabetes_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      POSTGRES_DB: diabetes_test
+      POSTGRES_USER: diabetes_test_user
+      POSTGRES_PASSWORD: ci_test_password
+      DATABASE_HOST: localhost
+      DATABASE_PORT: 5432
+      DATABASE_URL: postgresql+psycopg://diabetes_test_user:ci_test_password@localhost:5432/diabetes_test
+      TEST_DATABASE_URL: postgresql+psycopg://diabetes_test_user:ci_test_password@localhost:5432/diabetes_test
+      PYTHONPATH: backend
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+
+      - name: Install backend development dependencies
+        run: python -m pip install -r backend/requirements-dev.txt
+
+      - name: Apply Alembic migrations to the CI test database
+        working-directory: backend
+        run: alembic upgrade head
+
+      - name: Run backend tests with coverage
+        run: pytest backend/tests/ --cov=backend/app --cov-report=term-missing
+
+  gitleaks:
+    name: Gitleaks secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out full repository history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Scan for leaked secrets
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  docker-build:
+    name: Build backend Docker image
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build backend image
+        uses: docker/build-push-action@v6
+        with:
+          context: backend
+          file: backend/Dockerfile
+          push: false
+          tags: diabetes-ai-assistant-backend:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  flutter-validation:
+    name: Flutter validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Check for Flutter application
+        id: flutter-app
+        shell: bash
+        run: |
+          if [[ -f mobile/pubspec.yaml ]]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Flutter
+        if: steps.flutter-app.outputs.exists == 'true'
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - name: Get Flutter dependencies
+        if: steps.flutter-app.outputs.exists == 'true'
+        working-directory: mobile
+        run: flutter pub get
+
+      - name: Analyze Flutter application
+        if: steps.flutter-app.outputs.exists == 'true'
+        working-directory: mobile
+        run: flutter analyze
+
+      - name: Run Flutter tests
+        if: steps.flutter-app.outputs.exists == 'true'
+        working-directory: mobile
+        run: flutter test
+
+      - name: Skip Flutter validation
+        if: steps.flutter-app.outputs.exists != 'true'
+        run: 'echo "Skipped: mobile/pubspec.yaml does not exist."'
