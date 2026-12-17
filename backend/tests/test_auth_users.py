@@ -4,15 +4,6 @@ from typing import Annotated
 from uuid import UUID, uuid4
 
 import pytest
-from fastapi import Depends, FastAPI, HTTPException
-from fastapi.testclient import TestClient
-from jose import jwt
-from pydantic import SecretStr
-from sqlalchemy import create_engine, event, select, text
-from sqlalchemy.engine import make_url
-from sqlalchemy.exc import ArgumentError
-from sqlalchemy.orm import Session, sessionmaker
-
 from app.api.dependencies import (
     _check_access,
     get_current_user,
@@ -35,7 +26,15 @@ from app.models.patient_profile import PatientProfile
 from app.models.reminder import Reminder
 from app.models.risk_prediction import RiskPrediction
 from app.models.user import User
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.testclient import TestClient
+from jose import jwt
 from main import app
+from pydantic import SecretStr
+from sqlalchemy import create_engine, event, select, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
+from sqlalchemy.orm import Session, sessionmaker
 
 TEST_JWT_SECRET = "api-test-only-secret-key-with-more-than-32-bytes"
 

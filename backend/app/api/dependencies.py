@@ -3,18 +3,17 @@ from datetime import date
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import Depends, HTTPException, status
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from jose import JWTError
-from sqlalchemy import select
-from sqlalchemy.orm import Session
-
 from app.core.database import get_db
 from app.core.security import USER_ROLES, decode_access_token
 from app.models.audit_log import AuditLog
 from app.models.care_link import CareLink
 from app.models.patient_profile import PatientProfile
 from app.models.user import User
+from fastapi import Depends, HTTPException, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from jose import JWTError
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 bearer_scheme = HTTPBearer(auto_error=False)
 MedicalResource = Literal["alerts", "glucose", "logs", "risk"]

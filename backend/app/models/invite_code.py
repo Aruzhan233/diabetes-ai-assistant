@@ -1,10 +1,9 @@
 import uuid
 from datetime import UTC, datetime
 
+from app.core.database import Base
 from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, String
 from sqlalchemy.orm import Mapped, mapped_column
-
-from app.core.database import Base
 
 
 class InviteCode(Base):
