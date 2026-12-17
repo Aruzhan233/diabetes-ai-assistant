@@ -1,9 +1,11 @@
-from app.api.auth import router as auth_router
-from app.api.users import router as users_router
-from app.core.database import engine
 from fastapi import FastAPI, HTTPException
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
+
+from app.api.auth import router as auth_router
+from app.api.sharing import router as sharing_router
+from app.api.users import router as users_router
+from app.core.database import engine
 
 app = FastAPI(
     title="Diabetes AI Assistant API",
@@ -13,6 +15,7 @@ app = FastAPI(
 
 app.include_router(auth_router, prefix="/api/v1/auth", tags=["auth"])
 app.include_router(users_router, prefix="/api/v1/users", tags=["users"])
+app.include_router(sharing_router, prefix="/api/v1", tags=["sharing"])
 
 
 @app.get("/")

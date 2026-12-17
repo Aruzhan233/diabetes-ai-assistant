@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 from uuid import UUID
 
@@ -18,6 +18,7 @@ class PatientProfileFields(BaseModel):
     language: str = Field(default="ru", min_length=2, max_length=5)
     thresholds: dict[str, float] | None = None
     quiet_hours: dict[str, str] | None = None
+    date_of_birth: date | None = None
 
 
 class PatientProfilePatch(BaseModel):
@@ -29,6 +30,7 @@ class PatientProfilePatch(BaseModel):
     language: str = Field(default="ru", min_length=2, max_length=5)
     thresholds: dict[str, float] | None = None
     quiet_hours: dict[str, str] | None = None
+    date_of_birth: date | None = None
 
 
 class PatientProfileRead(BaseModel):
@@ -41,6 +43,7 @@ class PatientProfileRead(BaseModel):
     language: str
     thresholds: dict[str, float] | None
     quiet_hours: dict[str, str] | None
+    date_of_birth: date | None
 
 
 class UserPublic(BaseModel):
