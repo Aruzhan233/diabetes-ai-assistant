@@ -6,7 +6,11 @@ from app.core.database import get_db
 from app.models.user import User
 from app.schemas.users import PatientProfilePatch, PatientProfileRead, UserPublic
 from app.services.data_export import export_user_data
-from app.services.users import get_patient_profile, update_patient_profile
+from app.services.users import (
+    delete_user_account,
+    get_patient_profile,
+    update_patient_profile,
+)
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy.orm import Session
 
@@ -30,6 +34,15 @@ def export_current_user_data(
 @router.get("/me", response_model=UserPublic)
 def current_user(user: Annotated[User, Depends(get_current_user)]) -> User:
     return user
+
+
+@router.delete("/me", status_code=status.HTTP_204_NO_CONTENT)
+def delete_current_user(
+    user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> Response:
+    delete_user_account(db, user)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/me/profile", response_model=PatientProfileRead)

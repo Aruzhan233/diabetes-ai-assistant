@@ -5,21 +5,27 @@ Each test uses a private schema that is removed after the test.
 """
 
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 
 import app.models  # noqa: F401
 import pytest
 from app.core.config import settings
 from app.core.database import Base
 from app.models import (
+    Alert,
+    AlertDelivery,
     AuditLog,
     CareLink,
+    DeviceToken,
     GlucoseReading,
+    InviteCode,
     LogEntry,
+    PatientProfile,
+    Reminder,
     RiskPrediction,
     User,
 )
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError, DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
@@ -72,8 +78,23 @@ def db_session():
             CREATE FUNCTION reject_audit_log_mutation()
             RETURNS trigger AS $$
             BEGIN
+                IF TG_OP = 'UPDATE'
+                    AND pg_trigger_depth() > 1
+                    AND OLD.actor_id IS NOT NULL
+                    AND NEW.actor_id IS NULL
+                    AND (to_jsonb(NEW) - 'actor_id')
+                        IS NOT DISTINCT FROM (to_jsonb(OLD) - 'actor_id')
+                    AND NOT EXISTS (
+                        SELECT 1
+                        FROM "user" AS referenced_user
+                        WHERE referenced_user.id = OLD.actor_id
+                    )
+                THEN
+                    RETURN NEW;
+                END IF;
+
                 RAISE EXCEPTION
-                    'audit_log is append-only'
+                    'audit_log is append-only; % is not allowed', TG_OP
                     USING ERRCODE = '55000';
             END;
             $$ LANGUAGE plpgsql
@@ -201,23 +222,125 @@ def test_audit_log_update_and_delete_are_rejected(
     db_session.rollback()
 
 
-def test_audit_log_actor_restricts_user_deletion(
+def test_deleting_user_preserves_audit_log_and_cascades_account_data(
     db_session: Session,
 ):
     user = make_user(db_session)
+    member = make_user(db_session, role="parent")
+    measured_at = datetime.now(UTC)
+    audit_at = datetime.now(UTC)
+    audit_target_id = uuid.uuid4()
+    audit_details = {"source": "test", "retained": True}
 
-    db_session.add(
-        AuditLog(
-            actor_id=user.id,
-            action="test.user_reference",
-        )
+    profile = PatientProfile(user_id=user.id)
+    care_link = CareLink(
+        patient_id=user.id,
+        member_id=member.id,
+        role="parent",
+        visibility="full",
+        status="active",
+    )
+    invite = InviteCode(
+        patient_id=user.id,
+        code=f"invite-{uuid.uuid4()}",
+        for_role="parent",
+        expires_at=datetime.now(UTC),
+    )
+    reading = GlucoseReading(
+        patient_id=user.id,
+        client_uuid=uuid.uuid4(),
+        value_mmol=5.5,
+        measured_at=measured_at,
+    )
+    log_entry = LogEntry(patient_id=user.id, kind="meal")
+    risk = RiskPrediction(
+        patient_id=user.id,
+        night_date=date.today(),
+        risk_level="low",
+        model_version="test",
+    )
+    device = DeviceToken(
+        user_id=user.id,
+        token=f"device-{uuid.uuid4()}",
+        platform="ios",
+    )
+    reminder = Reminder(user_id=user.id, kind="medication", time=time(8, 0))
+    audit = AuditLog(
+        actor_id=user.id,
+        action="test.user_reference",
+        target_id=audit_target_id,
+        details=audit_details,
+        at=audit_at,
+    )
+    db_session.add_all(
+        [profile, care_link, invite, reading, log_entry, risk, device, reminder, audit]
     )
     db_session.flush()
 
-    db_session.delete(user)
+    alert = Alert(reading_id=reading.id, level="in_range")
+    db_session.add(alert)
+    db_session.flush()
+    delivery = AlertDelivery(
+        alert_id=alert.id,
+        recipient_id=member.id,
+        status="pending",
+    )
+    db_session.add(delivery)
+    db_session.flush()
 
-    with pytest.raises(IntegrityError):
-        db_session.flush()
+    user_id = user.id
+    audit_id = audit.id
+
+    db_session.delete(user)
+    db_session.flush()
+
+    db_session.expire(audit)
+    retained_audit = db_session.get(AuditLog, audit_id)
+    assert retained_audit is not None
+    assert retained_audit.actor_id is None
+    assert retained_audit.action == "test.user_reference"
+    assert retained_audit.target_id == audit_target_id
+    assert retained_audit.details == audit_details
+    assert retained_audit.at == audit_at
+
+    assert db_session.get(User, user_id) is None
+    for model, predicate in (
+        (PatientProfile, PatientProfile.user_id == user_id),
+        (CareLink, (CareLink.patient_id == user_id) | (CareLink.member_id == user_id)),
+        (InviteCode, InviteCode.patient_id == user_id),
+        (GlucoseReading, GlucoseReading.patient_id == user_id),
+        (LogEntry, LogEntry.patient_id == user_id),
+        (RiskPrediction, RiskPrediction.patient_id == user_id),
+        (DeviceToken, DeviceToken.user_id == user_id),
+        (Reminder, Reminder.user_id == user_id),
+        (Alert, Alert.reading_id == reading.id),
+        (AlertDelivery, AlertDelivery.alert_id == alert.id),
+    ):
+        assert db_session.scalars(select(model).where(predicate)).all() == []
+
+
+def test_manual_actor_null_update_after_user_delete_is_rejected(
+    db_session: Session,
+):
+    user = make_user(db_session)
+    audit = AuditLog(actor_id=user.id, action="test.user_reference")
+    db_session.add(audit)
+    db_session.flush()
+
+    audit_id = audit.id
+    db_session.delete(user)
+    db_session.flush()
+
+    db_session.expire(audit)
+    retained_audit = db_session.get(AuditLog, audit_id)
+    assert retained_audit is not None
+    assert retained_audit.actor_id is None
+
+    with pytest.raises(DBAPIError):
+        db_session.execute(
+            text("UPDATE audit_log SET actor_id = NULL WHERE id = :audit_id"),
+            {"audit_id": audit_id},
+        )
 
     db_session.rollback()
 
