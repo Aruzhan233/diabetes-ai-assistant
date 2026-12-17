@@ -6,6 +6,11 @@ yarn-debug.log*
 yarn-error.log*
 lerna-debug.log*
 
+.env
+.venv/
+__pycache__/
+*.py[cod]
+
 # Diagnostic reports (https://nodejs.org/api/report.html)
 report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 
@@ -147,3 +152,15 @@ vite.config.ts.timestamp-*
 
 # Turbo Repo
 .turbo
+
+# Python testing and coverage
+.pytest_cache/
+.coverage
+.coverage.*
+
+# Python environments
+venv/
+ENV/
+
+# IDE
+.idea/
