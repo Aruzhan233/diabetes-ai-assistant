@@ -1,4 +1,5 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
 from uuid import uuid4
 
 import pytest
@@ -15,7 +16,17 @@ from app.api.dependencies import get_db, require_roles
 from app.core.config import settings
 from app.core.database import Base
 from app.core.security import decode_access_token
+from app.models.alert import Alert
+from app.models.alert_delivery import AlertDelivery
+from app.models.audit_log import AuditLog
+from app.models.care_link import CareLink
+from app.models.device_token import DeviceToken
+from app.models.glucose_reading import GlucoseReading
+from app.models.invite_code import InviteCode
+from app.models.log_entry import LogEntry
 from app.models.patient_profile import PatientProfile
+from app.models.reminder import Reminder
+from app.models.risk_prediction import RiskPrediction
 from app.models.user import User
 from main import app
 
@@ -402,6 +413,287 @@ def test_empty_profile_patch_preserves_all_existing_fields(
         "start": "22:00",
         "end": "07:00",
     }
+
+
+def test_user_data_export_is_scoped_and_redacts_secrets(
+    client: TestClient,
+    api_engine,
+) -> None:
+    register(
+        client,
+        "export-owner@example.com",
+        profile={
+            "diabetes_type": "1",
+            "treatment_type": "insulin",
+            "units": "mmol/L",
+            "thresholds": {"low": 3.9, "high": 10.0},
+        },
+    )
+    register(client, "export-outsider@example.com")
+    register(client, "export-caregiver@example.com")
+    token = login(client, "export-owner@example.com").json()["access_token"]
+
+    now = datetime.now(UTC)
+    with Session(api_engine) as db:
+        owner = db.scalar(select(User).where(User.email == "export-owner@example.com"))
+        outsider = db.scalar(
+            select(User).where(User.email == "export-outsider@example.com")
+        )
+        caregiver = db.scalar(
+            select(User).where(User.email == "export-caregiver@example.com")
+        )
+        assert owner is not None and outsider is not None and caregiver is not None
+
+        owner_reading = GlucoseReading(
+            patient_id=owner.id,
+            client_uuid=uuid4(),
+            value_mmol=Decimal("5.60"),
+            measured_at=now,
+        )
+        outsider_reading = GlucoseReading(
+            patient_id=outsider.id,
+            client_uuid=uuid4(),
+            value_mmol=Decimal("15.20"),
+            measured_at=now,
+        )
+        db.add_all([owner_reading, outsider_reading])
+        db.flush()
+
+        owner_alert = Alert(reading_id=owner_reading.id, level="in_range")
+        outsider_alert = Alert(reading_id=outsider_reading.id, level="high")
+        db.add_all([owner_alert, outsider_alert])
+        db.flush()
+
+        owner_delivery_to_owner = AlertDelivery(
+            alert_id=owner_alert.id,
+            recipient_id=owner.id,
+            status="delivered",
+        )
+        owner_delivery_to_caregiver = AlertDelivery(
+            alert_id=owner_alert.id,
+            recipient_id=caregiver.id,
+            status="pending",
+        )
+        outsider_alert_delivery_to_owner = AlertDelivery(
+            alert_id=outsider_alert.id,
+            recipient_id=owner.id,
+            status="delivered",
+        )
+        outsider_alert_delivery_to_caregiver = AlertDelivery(
+            alert_id=outsider_alert.id,
+            recipient_id=caregiver.id,
+            status="failed",
+        )
+        owner_log = LogEntry(
+            patient_id=owner.id,
+            kind="meal",
+            value="owner-private-meal",
+            at=now,
+        )
+        outsider_log = LogEntry(
+            patient_id=outsider.id,
+            kind="meal",
+            value="outsider-private-meal",
+            at=now,
+        )
+        owner_risk = RiskPrediction(
+            patient_id=owner.id,
+            night_date=date.today(),
+            risk_level="low",
+            probability=Decimal("0.1250"),
+            model_version="test-model",
+        )
+        outsider_risk = RiskPrediction(
+            patient_id=outsider.id,
+            night_date=date.today(),
+            risk_level="high",
+            model_version="outsider-model",
+        )
+        owner_reminder = Reminder(
+            user_id=owner.id,
+            kind="medication",
+            time=time(8, 30),
+        )
+        outsider_reminder = Reminder(
+            user_id=outsider.id,
+            kind="medication",
+            time=time(9, 0),
+        )
+        owner_link = CareLink(
+            patient_id=owner.id,
+            member_id=caregiver.id,
+            role="parent",
+        )
+        outsider_link = CareLink(
+            patient_id=outsider.id,
+            member_id=owner.id,
+            role="doctor",
+        )
+        owner_invite = InviteCode(
+            patient_id=owner.id,
+            code="owner-secret-invite-code",
+            for_role="parent",
+            expires_at=now + timedelta(days=1),
+        )
+        outsider_invite = InviteCode(
+            patient_id=outsider.id,
+            code="outsider-secret-invite-code",
+            for_role="doctor",
+            expires_at=now + timedelta(days=1),
+        )
+        owner_device = DeviceToken(
+            user_id=owner.id,
+            token="owner-secret-device-token",
+            platform="ios",
+        )
+        outsider_device = DeviceToken(
+            user_id=outsider.id,
+            token="outsider-secret-device-token",
+            platform="android",
+        )
+        owner_audit = AuditLog(
+            actor_id=owner.id,
+            action="profile.updated",
+            details={"private": "owner-secret-audit-detail"},
+        )
+        outsider_audit = AuditLog(
+            actor_id=outsider.id,
+            action="profile.updated",
+            details={"private": "outsider-secret-audit-detail"},
+        )
+        db.add_all(
+            [
+                owner_delivery_to_owner,
+                owner_delivery_to_caregiver,
+                outsider_alert_delivery_to_owner,
+                outsider_alert_delivery_to_caregiver,
+                owner_log,
+                outsider_log,
+                owner_risk,
+                outsider_risk,
+                owner_reminder,
+                outsider_reminder,
+                owner_link,
+                outsider_link,
+                owner_invite,
+                outsider_invite,
+                owner_device,
+                outsider_device,
+                owner_audit,
+                outsider_audit,
+            ]
+        )
+        db.commit()
+        expected_owner_reading_id = str(owner_reading.id)
+        expected_outsider_reading_id = str(outsider_reading.id)
+        expected_owner_alert_id = str(owner_alert.id)
+        expected_owner_delivery_ids = {
+            str(owner_delivery_to_owner.id),
+            str(owner_delivery_to_caregiver.id),
+            str(outsider_alert_delivery_to_owner.id),
+        }
+        expected_owner_link_ids = {str(owner_link.id), str(outsider_link.id)}
+
+    response = client.get(
+        "/api/v1/users/me/export",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/json")
+    assert response.headers["content-disposition"].startswith("attachment;")
+    assert "diabetes-data-export-" in response.headers["content-disposition"]
+    exported = response.json()
+    assert set(exported) == {
+        "export_version",
+        "exported_at",
+        "user",
+        "patient_profile",
+        "glucose_readings",
+        "log_entries",
+        "risk_predictions",
+        "alerts",
+        "alert_deliveries",
+        "reminders",
+        "care_links",
+        "invite_codes",
+        "device_tokens",
+        "audit_logs",
+    }
+    assert exported["user"]["email"] == "export-owner@example.com"
+    assert "password_hash" not in exported["user"]
+    assert exported["patient_profile"]["thresholds"] == {
+        "low": 3.9,
+        "high": 10.0,
+    }
+    assert [row["id"] for row in exported["glucose_readings"]] == [
+        expected_owner_reading_id
+    ]
+    assert [row["id"] for row in exported["alerts"]] == [expected_owner_alert_id]
+    assert {
+        row["id"] for row in exported["alert_deliveries"]
+    } == expected_owner_delivery_ids
+    assert all("recipient_id" not in row for row in exported["alert_deliveries"])
+    assert {row["id"] for row in exported["care_links"]} == expected_owner_link_ids
+    assert all(
+        row["reading_id"] != expected_outsider_reading_id for row in exported["alerts"]
+    )
+    assert [row["value"] for row in exported["log_entries"]] == ["owner-private-meal"]
+    assert len(exported["risk_predictions"]) == 1
+    assert len(exported["reminders"]) == 1
+    assert len(exported["invite_codes"]) == 1
+    assert len(exported["device_tokens"]) == 1
+    assert len(exported["audit_logs"]) == 1
+    assert exported["invite_codes"][0]["role"] == "parent"
+    assert "code" not in exported["invite_codes"][0]
+    assert "token" not in exported["device_tokens"][0]
+    assert "details" not in exported["audit_logs"][0]
+
+    serialized = response.text
+    for secret in (
+        "owner-secret-invite-code",
+        "owner-secret-device-token",
+        "owner-secret-audit-detail",
+        "outsider-private-meal",
+        "outsider-secret-invite-code",
+        "outsider-secret-device-token",
+        "outsider-secret-audit-detail",
+    ):
+        assert secret not in serialized
+
+
+def test_user_data_export_requires_authentication(client: TestClient) -> None:
+    response = client.get("/api/v1/users/me/export")
+
+    assert response.status_code == 401
+
+
+def test_user_data_export_returns_empty_collections(
+    client: TestClient,
+) -> None:
+    register(client, "empty-export@example.com")
+    token = login(client, "empty-export@example.com").json()["access_token"]
+
+    response = client.get(
+        "/api/v1/users/me/export",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+    exported = response.json()
+    for collection in (
+        "glucose_readings",
+        "log_entries",
+        "risk_predictions",
+        "alerts",
+        "alert_deliveries",
+        "reminders",
+        "care_links",
+        "invite_codes",
+        "device_tokens",
+        "audit_logs",
+    ):
+        assert exported[collection] == []
 
 
 def test_profile_patch_accepts_null_for_nullable_model_fields(
