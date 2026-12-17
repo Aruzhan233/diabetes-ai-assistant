@@ -1,10 +1,11 @@
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
 from app.core.security import create_access_token, hash_password, verify_password
 from app.models.patient_profile import PatientProfile
 from app.models.user import User
 from app.schemas.auth import RegisterRequest
-from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
 
 
 class DuplicateEmailError(Exception):
@@ -40,6 +41,7 @@ def register_user(db: Session, request: RegisterRequest) -> User:
                 language=profile_data.language,
                 thresholds=profile_data.thresholds,
                 quiet_hours=profile_data.quiet_hours,
+                date_of_birth=profile_data.date_of_birth,
             )
         )
         db.commit()

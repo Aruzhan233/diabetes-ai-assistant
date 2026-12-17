@@ -1,17 +1,19 @@
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
-from app.core.database import Base
 from sqlalchemy import (
     JSON,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     Numeric,
     String,
 )
 from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.database import Base
 
 
 class PatientProfile(Base):
@@ -47,6 +49,11 @@ class PatientProfile(Base):
         String(10),
         nullable=False,
         default="mmol/L",
+    )
+
+    date_of_birth: Mapped[date | None] = mapped_column(
+        Date,
+        nullable=True,
     )
 
     language: Mapped[str] = mapped_column(

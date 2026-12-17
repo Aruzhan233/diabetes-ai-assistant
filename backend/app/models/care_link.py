@@ -1,8 +1,8 @@
 import uuid
 from datetime import UTC, datetime
 
-from app.core.database import Base
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -10,6 +10,8 @@ from sqlalchemy import (
     UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.database import Base
 
 
 class CareLink(Base):
@@ -78,4 +80,10 @@ class CareLink(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
+    )
+
+    legal_representative_consent: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
     )
