@@ -2,6 +2,7 @@ import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
+from app.core.database import Base
 from sqlalchemy import (
     JSON,
     CheckConstraint,
@@ -12,8 +13,6 @@ from sqlalchemy import (
     String,
 )
 from sqlalchemy.orm import Mapped, mapped_column
-
-from app.core.database import Base
 
 
 class PatientProfile(Base):

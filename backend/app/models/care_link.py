@@ -1,6 +1,7 @@
 import uuid
 from datetime import UTC, datetime
 
+from app.core.database import Base
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
@@ -10,8 +11,6 @@ from sqlalchemy import (
     UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column
-
-from app.core.database import Base
 
 
 class CareLink(Base):
