@@ -1,11 +1,10 @@
-from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
-
 from app.core.security import create_access_token, hash_password, verify_password
 from app.models.patient_profile import PatientProfile
 from app.models.user import User
 from app.schemas.auth import RegisterRequest
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 
 class DuplicateEmailError(Exception):

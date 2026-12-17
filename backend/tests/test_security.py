@@ -2,10 +2,6 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
-from jose import JWTError, jwt
-from jose.exceptions import ExpiredSignatureError, JWTClaimsError
-from pydantic import SecretStr
-
 from app.core.config import settings
 from app.core.security import (
     create_access_token,
@@ -13,6 +9,9 @@ from app.core.security import (
     hash_password,
     verify_password,
 )
+from jose import JWTError, jwt
+from jose.exceptions import ExpiredSignatureError, JWTClaimsError
+from pydantic import SecretStr
 
 TEST_JWT_SECRET = "unit-test-only-secret-key-with-more-than-32-bytes"
 

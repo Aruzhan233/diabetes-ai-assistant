@@ -4,11 +4,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
+from app.core.config import settings
 from jose import JWTError, jwt
 from jose.exceptions import JWTClaimsError
 from passlib.context import CryptContext
-
-from app.core.config import settings
 
 PASSWORD_CONTEXT = CryptContext(schemes=["bcrypt"], deprecated="auto")
 USER_ROLES = frozenset({"patient", "parent", "doctor", "admin"})

@@ -1,8 +1,5 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import Session
-
 from app.core.database import get_db
 from app.schemas.auth import LoginRequest, RegisterRequest, TokenResponse
 from app.schemas.users import UserPublic
@@ -12,6 +9,8 @@ from app.services.auth import (
     issue_access_token,
     register_user,
 )
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.orm import Session
 
 router = APIRouter()
 

@@ -1,7 +1,6 @@
 import pytest
-from pydantic import ValidationError
-
 from app.schemas.auth import LoginRequest
+from pydantic import ValidationError
 
 
 def test_login_request_accepts_valid_email_and_password() -> None:
