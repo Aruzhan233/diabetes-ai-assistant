@@ -1,3 +1,5 @@
+from app.api.auth import router as auth_router
+from app.api.users import router as users_router
 from app.core.database import engine
 from fastapi import FastAPI, HTTPException
 from sqlalchemy import text
@@ -8,6 +10,9 @@ app = FastAPI(
     description="Backend API for the Diabetes AI Assistant application.",
     version="1.0.0",
 )
+
+app.include_router(auth_router, prefix="/api/v1/auth", tags=["auth"])
+app.include_router(users_router, prefix="/api/v1/users", tags=["users"])
 
 
 @app.get("/")
