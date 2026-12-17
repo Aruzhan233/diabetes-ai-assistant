@@ -1,15 +1,30 @@
+import json
 from typing import Annotated
-
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_current_user
 from app.core.database import get_db
 from app.models.user import User
 from app.schemas.users import PatientProfilePatch, PatientProfileRead, UserPublic
+from app.services.data_export import export_user_data
 from app.services.users import get_patient_profile, update_patient_profile
+from fastapi import APIRouter, Depends, HTTPException, Response, status
+from sqlalchemy.orm import Session
 
 router = APIRouter()
+
+
+@router.get("/me/export", response_class=Response)
+def export_current_user_data(
+    user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> Response:
+    export = export_user_data(db, user)
+    filename = f"diabetes-data-export-{user.id}.json"
+    return Response(
+        content=json.dumps(export, ensure_ascii=False, allow_nan=False),
+        media_type="application/json",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @router.get("/me", response_model=UserPublic)
