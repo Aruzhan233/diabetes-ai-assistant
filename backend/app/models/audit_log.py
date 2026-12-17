@@ -15,7 +15,7 @@ class AuditLog(Base):
     )
 
     actor_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("user.id", ondelete="RESTRICT"),
+        ForeignKey("user.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
     )

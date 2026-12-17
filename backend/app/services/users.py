@@ -1,11 +1,10 @@
 from uuid import UUID
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
-
 from app.models.patient_profile import PatientProfile
 from app.models.user import User
 from app.schemas.users import PatientProfilePatch
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 
 def get_patient_profile(db: Session, user_id: UUID) -> PatientProfile | None:
@@ -35,3 +34,13 @@ def update_patient_profile(
         raise
 
     return profile
+
+
+def delete_user_account(db: Session, user: User) -> None:
+    """Delete the authenticated user's account and commit database cascades."""
+    try:
+        db.delete(user)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise

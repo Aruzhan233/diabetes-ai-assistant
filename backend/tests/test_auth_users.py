@@ -1,17 +1,8 @@
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
-from fastapi import HTTPException
-from fastapi.testclient import TestClient
-from jose import jwt
-from pydantic import SecretStr
-from sqlalchemy import create_engine, event, select, text
-from sqlalchemy.engine import make_url
-from sqlalchemy.exc import ArgumentError
-from sqlalchemy.orm import Session, sessionmaker
-
 from app.api.dependencies import get_db, require_roles
 from app.core.config import settings
 from app.core.database import Base
@@ -28,7 +19,15 @@ from app.models.patient_profile import PatientProfile
 from app.models.reminder import Reminder
 from app.models.risk_prediction import RiskPrediction
 from app.models.user import User
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from jose import jwt
 from main import app
+from pydantic import SecretStr
+from sqlalchemy import create_engine, event, select, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
+from sqlalchemy.orm import Session, sessionmaker
 
 TEST_JWT_SECRET = "api-test-only-secret-key-with-more-than-32-bytes"
 
@@ -694,6 +693,151 @@ def test_user_data_export_returns_empty_collections(
         "audit_logs",
     ):
         assert exported[collection] == []
+
+
+def test_account_deletion_removes_owned_data_and_preserves_audit_log(
+    client: TestClient,
+    api_engine,
+) -> None:
+    register(client, "delete-owner@example.com")
+    register(client, "delete-member@example.com")
+    token = login(client, "delete-owner@example.com").json()["access_token"]
+
+    with Session(api_engine) as db:
+        owner = db.scalar(select(User).where(User.email == "delete-owner@example.com"))
+        member = db.scalar(
+            select(User).where(User.email == "delete-member@example.com")
+        )
+        assert owner is not None and member is not None
+        owner_id = owner.id
+        member_id = member.id
+
+        reading = GlucoseReading(
+            patient_id=owner_id,
+            client_uuid=uuid4(),
+            value_mmol=Decimal("5.60"),
+            measured_at=datetime.now(UTC),
+        )
+        log_entry = LogEntry(
+            patient_id=owner_id,
+            kind="meal",
+            value="account-deletion-test",
+        )
+        risk = RiskPrediction(
+            patient_id=owner_id,
+            night_date=date.today(),
+            risk_level="low",
+            model_version="test-model",
+        )
+        reminder = Reminder(user_id=owner_id, kind="medication", time=time(8, 0))
+        care_link = CareLink(
+            patient_id=owner_id,
+            member_id=member_id,
+            role="parent",
+        )
+        invite = InviteCode(
+            patient_id=owner_id,
+            code=f"delete-test-{uuid4()}",
+            for_role="parent",
+            expires_at=datetime.now(UTC) + timedelta(days=1),
+        )
+        device = DeviceToken(
+            user_id=owner_id,
+            token=f"delete-test-{uuid4()}",
+            platform="ios",
+        )
+        audit_time = datetime.now(UTC)
+        audit_target_id = uuid4()
+        audit_details = {"retained": True}
+        audit = AuditLog(
+            actor_id=owner_id,
+            action="account.deletion.test",
+            target_id=audit_target_id,
+            details=audit_details,
+            at=audit_time,
+        )
+        db.add_all(
+            [reading, log_entry, risk, reminder, care_link, invite, device, audit]
+        )
+        db.flush()
+
+        alert = Alert(reading_id=reading.id, level="in_range")
+        db.add(alert)
+        db.flush()
+        delivery = AlertDelivery(
+            alert_id=alert.id,
+            recipient_id=member_id,
+            status="pending",
+        )
+        db.add(delivery)
+        db.commit()
+        audit_id = audit.id
+        reading_id = reading.id
+        alert_id = alert.id
+
+    response = client.delete(
+        "/api/v1/users/me",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 204
+    assert response.content == b""
+    assert (
+        client.get(
+            "/api/v1/users/me",
+            headers={"Authorization": f"Bearer {token}"},
+        ).status_code
+        == 401
+    )
+
+    with Session(api_engine) as db:
+        assert db.get(User, owner_id) is None
+        assert db.get(User, member_id) is not None
+        retained_audit = db.get(AuditLog, audit_id)
+        assert retained_audit is not None
+        assert retained_audit.actor_id is None
+        assert retained_audit.action == "account.deletion.test"
+        assert retained_audit.target_id == audit_target_id
+        assert retained_audit.details == audit_details
+        assert retained_audit.at == audit_time
+
+        for model, predicate in (
+            (PatientProfile, PatientProfile.user_id == owner_id),
+            (GlucoseReading, GlucoseReading.patient_id == owner_id),
+            (LogEntry, LogEntry.patient_id == owner_id),
+            (RiskPrediction, RiskPrediction.patient_id == owner_id),
+            (Alert, Alert.reading_id == reading_id),
+            (AlertDelivery, AlertDelivery.alert_id == alert_id),
+            (Reminder, Reminder.user_id == owner_id),
+            (CareLink, CareLink.patient_id == owner_id),
+            (InviteCode, InviteCode.patient_id == owner_id),
+            (DeviceToken, DeviceToken.user_id == owner_id),
+        ):
+            assert db.scalars(select(model).where(predicate)).all() == []
+
+
+def test_account_deletion_requires_authentication(client: TestClient) -> None:
+    response = client.delete("/api/v1/users/me")
+
+    assert response.status_code == 401
+
+
+def test_account_deletion_does_not_delete_another_user(
+    client: TestClient,
+    api_engine,
+) -> None:
+    register(client, "delete-caller@example.com")
+    target = register(client, "delete-target@example.com").json()
+    token = login(client, "delete-caller@example.com").json()["access_token"]
+
+    response = client.delete(
+        "/api/v1/users/me",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 204
+    with Session(api_engine) as db:
+        assert db.get(User, UUID(target["id"])) is not None
 
 
 def test_profile_patch_accepts_null_for_nullable_model_fields(
