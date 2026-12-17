@@ -1,10 +1,9 @@
-from fastapi import FastAPI, HTTPException
-from sqlalchemy import text
-from sqlalchemy.exc import SQLAlchemyError
-
 from app.api.auth import router as auth_router
 from app.api.users import router as users_router
 from app.core.database import engine
+from fastapi import FastAPI, HTTPException
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 app = FastAPI(
     title="Diabetes AI Assistant API",

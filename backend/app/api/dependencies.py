@@ -2,14 +2,13 @@ from collections.abc import Callable
 from typing import Annotated
 from uuid import UUID
 
+from app.core.database import get_db
+from app.core.security import USER_ROLES, decode_access_token
+from app.models.user import User
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError
 from sqlalchemy.orm import Session
-
-from app.core.database import get_db
-from app.core.security import USER_ROLES, decode_access_token
-from app.models.user import User
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
