@@ -40,6 +40,7 @@ def register_user(db: Session, request: RegisterRequest) -> User:
                 language=profile_data.language,
                 thresholds=profile_data.thresholds,
                 quiet_hours=profile_data.quiet_hours,
+                date_of_birth=profile_data.date_of_birth,
             )
         )
         db.commit()

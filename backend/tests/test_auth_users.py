@@ -1,12 +1,19 @@
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
+from typing import Annotated
 from uuid import UUID, uuid4
 
 import pytest
-from app.api.dependencies import get_db, require_roles
+from app.api.dependencies import (
+    _check_access,
+    get_current_user,
+    get_db,
+    require_access,
+    require_roles,
+)
 from app.core.config import settings
 from app.core.database import Base
-from app.core.security import decode_access_token
+from app.core.security import create_access_token, decode_access_token
 from app.models.alert import Alert
 from app.models.alert_delivery import AlertDelivery
 from app.models.audit_log import AuditLog
@@ -19,7 +26,7 @@ from app.models.patient_profile import PatientProfile
 from app.models.reminder import Reminder
 from app.models.risk_prediction import RiskPrediction
 from app.models.user import User
-from fastapi import HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from jose import jwt
 from main import app
@@ -965,3 +972,890 @@ def test_role_dependency_uses_current_database_role(
             admin_only(user=user)
 
     assert exc_info.value.status_code == 403
+
+
+def test_invite_acceptance_is_single_use_and_revocation_is_immediate(
+    client: TestClient,
+    api_engine,
+) -> None:
+    register(
+        client,
+        "dip24-patient@example.com",
+        profile={"date_of_birth": "1990-01-01"},
+    )
+
+    with Session(api_engine) as db:
+        parent = User(
+            email="dip24-parent@example.com",
+            password_hash="test",
+            role="parent",
+        )
+        db.add(parent)
+        db.commit()
+        parent_id = parent.id
+
+    patient_token = login(client, "dip24-patient@example.com").json()["access_token"]
+
+    patient_headers = {"Authorization": f"Bearer {patient_token}"}
+
+    invite_response = client.post(
+        "/api/v1/invites",
+        headers=patient_headers,
+        json={"for_role": "parent"},
+    )
+
+    assert invite_response.status_code == 201
+    raw_code = invite_response.json()["code"]
+
+    with Session(api_engine) as db:
+        stored_invite = db.scalar(select(InviteCode))
+        assert stored_invite.code != raw_code
+        assert stored_invite.expires_at - stored_invite.created_at <= timedelta(
+            hours=24,
+            seconds=2,
+        )
+
+    parent_headers = {
+        "Authorization": f"Bearer {create_access_token(parent_id, 'parent')}"
+    }
+
+    # First invitation acceptance.
+    accepted = client.post(
+        "/api/v1/invites/accept",
+        headers=parent_headers,
+        json={"code": raw_code},
+    )
+
+    assert accepted.status_code == 201
+    link_id = accepted.json()["id"]
+
+    # The same invitation cannot be accepted twice.
+    duplicate = client.post(
+        "/api/v1/invites/accept",
+        headers=parent_headers,
+        json={"code": raw_code},
+    )
+    assert duplicate.status_code == 403
+
+    # Revoke the active link.
+    revoked = client.delete(
+        f"/api/v1/links/{link_id}",
+        headers=parent_headers,
+    )
+    assert revoked.status_code == 204
+
+    links = client.get(
+        "/api/v1/links",
+        headers=parent_headers,
+    ).json()
+
+    assert any(link["id"] == link_id and link["status"] == "revoked" for link in links)
+
+    # Create a new invitation for the same patient and parent.
+    second_invite = client.post(
+        "/api/v1/invites",
+        headers=patient_headers,
+        json={"for_role": "parent"},
+    )
+
+    assert second_invite.status_code == 201
+
+    # Accepting it must reactivate the existing link.
+    reactivated = client.post(
+        "/api/v1/invites/accept",
+        headers=parent_headers,
+        json={"code": second_invite.json()["code"]},
+    )
+
+    assert reactivated.status_code == 201
+    assert reactivated.json()["id"] == link_id
+    assert reactivated.json()["status"] == "active"
+    assert reactivated.json()["revoked_at"] is None
+
+    with Session(api_engine) as db:
+        links_for_pair = db.scalars(
+            select(CareLink).where(
+                CareLink.patient_id
+                == db.scalar(
+                    select(User.id).where(User.email == "dip24-patient@example.com")
+                ),
+                CareLink.member_id == parent_id,
+            )
+        ).all()
+
+        assert len(links_for_pair) == 1
+        assert links_for_pair[0].status == "active"
+
+        actions = db.scalars(
+            select(AuditLog.action).where(
+                AuditLog.action.in_(
+                    [
+                        "sharing.invite_created",
+                        "sharing.invite_accepted",
+                        "sharing.revoked",
+                        "sharing.link_reactivated",
+                    ]
+                )
+            )
+        ).all()
+
+        assert actions.count("sharing.invite_created") == 2
+        assert actions.count("sharing.invite_accepted") == 1
+        assert actions.count("sharing.revoked") == 1
+        assert actions.count("sharing.link_reactivated") == 1
+
+
+@pytest.mark.parametrize("role", ["patient", "doctor", "admin"])
+def test_invite_acceptance_rejects_wrong_role(
+    client: TestClient, api_engine, role: str
+) -> None:
+    register(client, f"invite-{role}@example.com")
+    patient_token = client.post(
+        "/api/v1/auth/login",
+        json={
+            "email": f"invite-{role}@example.com",
+            "password": "correct-horse-battery",
+        },
+    ).json()["access_token"]
+    invitation = client.post(
+        "/api/v1/invites",
+        headers={"Authorization": f"Bearer {patient_token}"},
+        json={"for_role": "parent"},
+    ).json()
+    with Session(api_engine) as db:
+        member = User(
+            email=f"member-{role}@example.com", password_hash="test", role=role
+        )
+        db.add(member)
+        db.commit()
+        token = create_access_token(member.id, role)
+    response = client.post(
+        "/api/v1/invites/accept",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"code": invitation["code"]},
+    )
+    assert response.status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("role", "expected_status"),
+    [("patient", 201), ("parent", 403), ("doctor", 403), ("admin", 403)],
+)
+def test_invite_creation_role_matrix(
+    client: TestClient, api_engine, role: str, expected_status: int
+) -> None:
+    with Session(api_engine) as db:
+        user = User(
+            email=f"invite-create-{role}@example.com",
+            password_hash="test",
+            role=role,
+        )
+        db.add(user)
+        db.commit()
+        token = create_access_token(user.id, role)
+    response = client.post(
+        "/api/v1/invites",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"for_role": "doctor"},
+    )
+    assert response.status_code == expected_status
+
+
+def test_invitation_expiration_is_enforced(client: TestClient, api_engine) -> None:
+    register(client, "expired-invite@example.com")
+    patient_token = client.post(
+        "/api/v1/auth/login",
+        json={
+            "email": "expired-invite@example.com",
+            "password": "correct-horse-battery",
+        },
+    ).json()["access_token"]
+    invitation = client.post(
+        "/api/v1/invites",
+        headers={"Authorization": f"Bearer {patient_token}"},
+        json={"for_role": "doctor"},
+    ).json()
+    with Session(api_engine) as db:
+        stored = db.scalar(select(InviteCode))
+        stored.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        doctor = User(
+            email="expired-doctor@example.com", password_hash="test", role="doctor"
+        )
+        db.add(doctor)
+        db.commit()
+        token = create_access_token(doctor.id, "doctor")
+    response = client.post(
+        "/api/v1/invites/accept",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"code": invitation["code"]},
+    )
+    assert response.status_code == 403
+
+
+@pytest.mark.parametrize("role", ["parent", "doctor"])
+def test_parent_and_doctor_can_accept_matching_invites(
+    client: TestClient, api_engine, role: str
+) -> None:
+    email = f"valid-{role}@example.com"
+    register(client, f"issuer-{role}@example.com")
+    patient_token = client.post(
+        "/api/v1/auth/login",
+        json={
+            "email": f"issuer-{role}@example.com",
+            "password": "correct-horse-battery",
+        },
+    ).json()["access_token"]
+    invite = client.post(
+        "/api/v1/invites",
+        headers={"Authorization": f"Bearer {patient_token}"},
+        json={"for_role": role},
+    ).json()
+    with Session(api_engine) as db:
+        member = User(email=email, password_hash="test", role=role)
+        db.add(member)
+        db.commit()
+        token = create_access_token(member.id, role)
+    result = client.post(
+        "/api/v1/invites/accept",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "code": invite["code"],
+            "legal_representative_consent": role == "parent",
+        },
+    )
+    assert result.status_code == 201
+    assert result.json()["legal_representative_consent"] is (role == "parent")
+
+
+@pytest.mark.parametrize(
+    ("date_of_birth", "consent", "expected_status"),
+    [
+        (None, False, 403),
+        (None, True, 201),
+        ("1990-01-01", False, 201),
+    ],
+)
+def test_parent_invite_consent_for_unknown_or_adult_age(
+    client: TestClient,
+    api_engine,
+    date_of_birth: str | None,
+    consent: bool,
+    expected_status: int,
+) -> None:
+    email_suffix = f"{date_of_birth or 'unknown'}-{consent}"
+    patient_email = f"consent-parent-patient-{email_suffix}@example.com".lower()
+    register(client, patient_email, profile={"date_of_birth": date_of_birth})
+    patient_token = login(client, patient_email).json()["access_token"]
+    invite_response = client.post(
+        "/api/v1/invites",
+        headers={"Authorization": f"Bearer {patient_token}"},
+        json={"for_role": "parent"},
+    )
+    assert invite_response.status_code == 201
+
+    with Session(api_engine) as db:
+        patient = db.scalar(select(User).where(User.email == patient_email))
+        parent = User(
+            email=f"consent-parent-member-{email_suffix}@example.com",
+            password_hash="test",
+            role="parent",
+        )
+        db.add(parent)
+        db.commit()
+        patient_id = patient.id
+        parent_id = parent.id
+
+    response = client.post(
+        "/api/v1/invites/accept",
+        headers={"Authorization": f"Bearer {create_access_token(parent_id, 'parent')}"},
+        json={
+            "code": invite_response.json()["code"],
+            "legal_representative_consent": consent,
+        },
+    )
+    assert response.status_code == expected_status
+
+    if expected_status == 201:
+        assert response.json()["legal_representative_consent"] is consent
+        with Session(api_engine) as db:
+            link = db.scalar(
+                select(CareLink).where(
+                    CareLink.patient_id == patient_id,
+                    CareLink.member_id == parent_id,
+                )
+            )
+            assert link is not None
+            assert link.legal_representative_consent is consent
+
+
+def test_access_visibility_role_revocation_and_audit(
+    api_engine,
+) -> None:
+    with Session(api_engine) as db:
+        patient = User(
+            email="rbac-patient@example.com", password_hash="test", role="patient"
+        )
+        parent = User(
+            email="rbac-parent@example.com", password_hash="test", role="parent"
+        )
+        db.add_all([patient, parent])
+        db.flush()
+        db.add(PatientProfile(user_id=patient.id, date_of_birth=date(2010, 1, 1)))
+        link = CareLink(
+            patient_id=patient.id,
+            member_id=parent.id,
+            role="parent",
+            visibility="alerts_only",
+            status="active",
+            legal_representative_consent=True,
+        )
+        db.add(link)
+        db.commit()
+        with pytest.raises(HTTPException) as denied:
+            _check_access(db, parent, patient.id, resource="glucose")
+        assert denied.value.status_code == 403
+        _check_access(db, parent, patient.id, resource="alerts")
+        assert db.in_transaction()
+        assert db.scalar(select(AuditLog).where(AuditLog.action == "medical.read"))
+        db.commit()
+        with Session(api_engine) as audit_db:
+            audit = audit_db.scalar(
+                select(AuditLog).where(
+                    AuditLog.action == "medical.read",
+                    AuditLog.actor_id == parent.id,
+                    AuditLog.target_id == patient.id,
+                )
+            )
+            assert audit is not None
+            assert audit.details == {"resource": "alerts", "relationship": "parent"}
+        link.status = "revoked"
+        db.commit()
+        with Session(api_engine) as next_request_db:
+            current_parent = next_request_db.get(User, parent.id)
+            with pytest.raises(HTTPException) as revoked:
+                _check_access(
+                    next_request_db,
+                    current_parent,
+                    patient.id,
+                    resource="alerts",
+                )
+            assert revoked.value.status_code == 403
+
+
+def test_require_access_dependency_reads_patient_id_from_path_and_rechecks_revoke(
+    api_engine,
+) -> None:
+    with Session(api_engine) as db:
+        patient = User(
+            email="factory-patient@example.com", password_hash="test", role="patient"
+        )
+        parent = User(
+            email="factory-parent@example.com", password_hash="test", role="parent"
+        )
+        other_patient = User(
+            email="factory-other-patient@example.com",
+            password_hash="test",
+            role="patient",
+        )
+        db.add_all([patient, parent, other_patient])
+        db.flush()
+        link = CareLink(
+            patient_id=patient.id,
+            member_id=parent.id,
+            role="parent",
+            visibility="full",
+            status="active",
+            legal_representative_consent=True,
+        )
+        db.add(link)
+        db.commit()
+        patient_id = patient.id
+        parent_id = parent.id
+        other_patient_id = other_patient.id
+        link_id = link.id
+
+    test_app = FastAPI()
+    test_session_factory = sessionmaker(
+        bind=api_engine,
+        autocommit=False,
+        autoflush=False,
+        expire_on_commit=False,
+    )
+
+    def override_db():
+        with test_session_factory() as db:
+            yield db
+
+    def override_current_user():
+        with Session(api_engine) as db:
+            return db.get(User, parent_id)
+
+    @test_app.get("/patients/{patient_id}/logs")
+    def test_only_resource_route(
+        patient_id: UUID,
+        link: Annotated[CareLink | None, Depends(require_access("logs"))],
+        db: Annotated[Session, Depends(get_db)],
+    ):
+        db.commit()
+        return {
+            "patient_id": str(patient_id),
+            "link_id": str(link.id) if link else None,
+        }
+
+    test_app.dependency_overrides[get_db] = override_db
+    test_app.dependency_overrides[get_current_user] = override_current_user
+
+    with TestClient(test_app) as test_client:
+        allowed = test_client.get(f"/patients/{patient_id}/logs")
+        assert allowed.status_code == 200
+        assert allowed.json() == {
+            "patient_id": str(patient_id),
+            "link_id": str(link_id),
+        }
+        wrong_patient = test_client.get(f"/patients/{other_patient_id}/logs")
+        assert wrong_patient.status_code == 403
+
+        with Session(api_engine) as db:
+            audit = db.scalar(
+                select(AuditLog).where(
+                    AuditLog.actor_id == parent_id,
+                    AuditLog.target_id == patient_id,
+                    AuditLog.action == "medical.read",
+                )
+            )
+            assert audit is not None
+            assert audit.details["resource"] == "logs"
+            db.get(CareLink, link_id).status = "revoked"
+            db.commit()
+
+        revoked_request = test_client.get(f"/patients/{patient_id}/logs")
+        assert revoked_request.status_code == 403
+
+
+@pytest.mark.parametrize("profile_state", ["no_profile", "no_date_of_birth"])
+@pytest.mark.parametrize("consent", [False, True])
+def test_parent_access_with_unknown_birth_date_requires_consent(
+    api_engine, profile_state: str, consent: bool
+) -> None:
+    with Session(api_engine) as db:
+        patient = User(
+            email=f"unknown-dob-{profile_state}-{consent}@example.com",
+            password_hash="test",
+            role="patient",
+        )
+        parent = User(
+            email=f"unknown-dob-parent-{profile_state}-{consent}@example.com",
+            password_hash="test",
+            role="parent",
+        )
+        db.add_all([patient, parent])
+        db.flush()
+        if profile_state == "no_date_of_birth":
+            db.add(PatientProfile(user_id=patient.id, date_of_birth=None))
+        db.add(
+            CareLink(
+                patient_id=patient.id,
+                member_id=parent.id,
+                role="parent",
+                visibility="full",
+                status="active",
+                legal_representative_consent=consent,
+            )
+        )
+        db.commit()
+        if consent:
+            result = _check_access(db, parent, patient.id, resource="alerts")
+            assert result is not None
+            db.rollback()
+        else:
+            with pytest.raises(HTTPException) as exc_info:
+                _check_access(db, parent, patient.id, resource="alerts")
+            assert exc_info.value.status_code == 403
+
+
+def test_audit_record_follows_endpoint_commit_or_rollback(api_engine) -> None:
+    with Session(api_engine) as db:
+        patient = User(
+            email="audit-transaction-patient@example.com",
+            password_hash="test",
+            role="patient",
+        )
+        doctor = User(
+            email="audit-transaction-doctor@example.com",
+            password_hash="test",
+            role="doctor",
+        )
+        db.add_all([patient, doctor])
+        db.flush()
+        db.add(
+            CareLink(
+                patient_id=patient.id,
+                member_id=doctor.id,
+                role="doctor",
+                visibility="full",
+                status="active",
+            )
+        )
+        db.commit()
+        patient_id = patient.id
+        doctor_id = doctor.id
+
+    with Session(api_engine) as endpoint_transaction:
+        doctor = endpoint_transaction.get(User, doctor_id)
+        _check_access(endpoint_transaction, doctor, patient_id, resource="risk")
+        assert endpoint_transaction.in_transaction()
+        endpoint_transaction.rollback()
+
+    with Session(api_engine) as audit_db:
+        assert (
+            audit_db.scalar(
+                select(AuditLog).where(
+                    AuditLog.actor_id == doctor_id,
+                    AuditLog.target_id == patient_id,
+                    AuditLog.action == "medical.read",
+                )
+            )
+            is None
+        )
+
+    with Session(api_engine) as endpoint_transaction:
+        doctor = endpoint_transaction.get(User, doctor_id)
+        _check_access(endpoint_transaction, doctor, patient_id, resource="risk")
+        assert endpoint_transaction.in_transaction()
+        endpoint_transaction.commit()
+
+    with Session(api_engine) as audit_db:
+        audit = audit_db.scalar(
+            select(AuditLog).where(
+                AuditLog.actor_id == doctor_id,
+                AuditLog.target_id == patient_id,
+                AuditLog.action == "medical.read",
+            )
+        )
+        assert audit is not None
+        assert audit.details == {"resource": "risk", "relationship": "doctor"}
+
+
+@pytest.mark.parametrize("role", ["parent", "doctor"])
+@pytest.mark.parametrize(
+    ("visibility", "resource", "allowed"),
+    [
+        ("alerts_only", "alerts", True),
+        ("alerts_only", "glucose", False),
+        ("alerts_only", "logs", False),
+        ("alerts_only", "risk", False),
+        ("full", "alerts", True),
+        ("full", "glucose", True),
+        ("full", "logs", True),
+        ("full", "risk", True),
+    ],
+)
+def test_resource_access_matrix(
+    role: str, visibility: str, resource: str, allowed: bool, api_engine
+) -> None:
+    with Session(api_engine) as db:
+        patient = User(
+            email=f"matrix-patient-{role}-{visibility}-{resource}@example.com",
+            password_hash="test",
+            role="patient",
+        )
+        member = User(
+            email=f"matrix-member-{role}-{visibility}-{resource}@example.com",
+            password_hash="test",
+            role=role,
+        )
+        db.add_all([patient, member])
+        db.flush()
+        db.add(
+            CareLink(
+                patient_id=patient.id,
+                member_id=member.id,
+                role=role,
+                visibility=visibility,
+                status="active",
+                legal_representative_consent=True,
+            )
+        )
+        db.commit()
+        if allowed:
+            result = _check_access(db, member, patient.id, resource=resource)
+            assert result is not None
+            assert db.in_transaction()
+        else:
+            with pytest.raises(HTTPException) as exc_info:
+                _check_access(db, member, patient.id, resource=resource)
+            assert exc_info.value.status_code == 403
+
+
+@pytest.mark.parametrize("resource", ["alerts", "glucose", "logs", "risk"])
+def test_patient_can_access_own_medical_resources(resource: str, api_engine) -> None:
+    with Session(api_engine) as db:
+        patient = User(
+            email=f"self-access-{resource}@example.com",
+            password_hash="test",
+            role="patient",
+        )
+        db.add(patient)
+        db.commit()
+        assert _check_access(db, patient, patient.id, resource=resource) is None
+
+
+def test_minor_parent_access_requires_legal_representative_consent(api_engine) -> None:
+    with Session(api_engine) as db:
+        patient = User(
+            email="minor-no-consent@example.com",
+            password_hash="test",
+            role="patient",
+        )
+        parent = User(
+            email="minor-no-consent-parent@example.com",
+            password_hash="test",
+            role="parent",
+        )
+        db.add_all([patient, parent])
+        db.flush()
+        db.add(PatientProfile(user_id=patient.id, date_of_birth=date(2012, 1, 1)))
+        db.add(
+            CareLink(
+                patient_id=patient.id,
+                member_id=parent.id,
+                role="parent",
+                visibility="full",
+                status="active",
+                legal_representative_consent=False,
+            )
+        )
+        db.commit()
+        with pytest.raises(HTTPException) as exc_info:
+            _check_access(db, parent, patient.id, resource="alerts")
+        assert exc_info.value.status_code == 403
+
+
+def test_cross_user_access_requires_matching_member_role_and_patient_link(
+    api_engine,
+) -> None:
+    with Session(api_engine) as db:
+        patient = User(
+            email="link-match-patient@example.com",
+            password_hash="test",
+            role="patient",
+        )
+        other_patient = User(
+            email="link-other-patient@example.com",
+            password_hash="test",
+            role="patient",
+        )
+        doctor = User(
+            email="link-match-doctor@example.com",
+            password_hash="test",
+            role="doctor",
+        )
+        db.add_all([patient, other_patient, doctor])
+        db.flush()
+        db.add(
+            CareLink(
+                patient_id=patient.id,
+                member_id=doctor.id,
+                role="parent",
+                visibility="full",
+                status="active",
+            )
+        )
+        db.commit()
+        with pytest.raises(HTTPException) as role_denied:
+            _check_access(db, doctor, patient.id, resource="alerts")
+        assert role_denied.value.status_code == 403
+        with pytest.raises(HTTPException) as patient_denied:
+            _check_access(db, doctor, other_patient.id, resource="alerts")
+        assert patient_denied.value.status_code == 403
+
+
+def test_admin_audit_endpoint_is_admin_only(client: TestClient, api_engine) -> None:
+    for role in ("patient", "parent", "doctor"):
+        with Session(api_engine) as db:
+            user = User(
+                email=f"audit-{role}@example.com", password_hash="test", role=role
+            )
+            db.add(user)
+            db.commit()
+            token = create_access_token(user.id, role)
+        response = client.get(
+            "/api/v1/admin/audit",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert response.status_code == 403
+    with Session(api_engine) as db:
+        admin = User(
+            email="audit-admin@example.com", password_hash="test", role="admin"
+        )
+        db.add(admin)
+        db.commit()
+        token = create_access_token(admin.id, "admin")
+    response = client.get(
+        "/api/v1/admin/audit",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 200
+
+
+def test_link_idor_is_forbidden(client: TestClient, api_engine) -> None:
+    register(client, "link-owner@example.com")
+    register(client, "link-outsider@example.com")
+    with Session(api_engine) as db:
+        owner = db.scalar(select(User).where(User.email == "link-owner@example.com"))
+        outsider = db.scalar(
+            select(User).where(User.email == "link-outsider@example.com")
+        )
+        parent = User(
+            email="link-id-or-parent@example.com", password_hash="test", role="parent"
+        )
+        db.add(parent)
+        db.flush()
+        link = CareLink(
+            patient_id=owner.id,
+            member_id=parent.id,
+            role="parent",
+            visibility="full",
+            status="active",
+        )
+        db.add(link)
+        db.commit()
+        link_id = link.id
+        outsider_id = outsider.id
+    outsider_token = create_access_token(outsider_id, "patient")
+    response = client.patch(
+        f"/api/v1/links/{link_id}",
+        headers={"Authorization": f"Bearer {outsider_token}"},
+        json={"visibility": "alerts_only"},
+    )
+    assert response.status_code == 403
+
+
+def test_minor_parent_invite_requires_legal_representative_consent(
+    client: TestClient, api_engine
+) -> None:
+    register(
+        client, "minor-consent@example.com", profile={"date_of_birth": "2012-06-01"}
+    )
+    token = client.post(
+        "/api/v1/auth/login",
+        json={
+            "email": "minor-consent@example.com",
+            "password": "correct-horse-battery",
+        },
+    ).json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    invitation = client.post(
+        "/api/v1/invites", headers=headers, json={"for_role": "parent"}
+    )
+    assert invitation.status_code == 201
+    with Session(api_engine) as db:
+        parent = User(
+            email="minor-legal-parent@example.com", password_hash="test", role="parent"
+        )
+        db.add(parent)
+        db.commit()
+        parent_id = parent.id
+    parent_headers = {
+        "Authorization": f"Bearer {create_access_token(parent_id, 'parent')}"
+    }
+    code = invitation.json()["code"]
+    denied = client.post(
+        "/api/v1/invites/accept",
+        headers=parent_headers,
+        json={"code": code},
+    )
+    assert denied.status_code == 403
+    accepted = client.post(
+        "/api/v1/invites/accept",
+        headers=parent_headers,
+        json={"code": code, "legal_representative_consent": True},
+    )
+    assert accepted.status_code == 201
+    assert accepted.json()["legal_representative_consent"] is True
+
+
+def test_access_history_requires_authentication(client: TestClient) -> None:
+    response = client.get("/api/v1/me/access-history")
+
+    assert response.status_code == 401
+
+
+def test_access_history_is_scoped_and_filters_actions(
+    client: TestClient,
+    api_engine,
+) -> None:
+    register(client, "history-owner@example.com")
+    register(client, "history-member@example.com")
+    register(client, "history-outsider@example.com")
+
+    token = login(client, "history-owner@example.com").json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    with Session(api_engine) as db:
+        owner = db.scalar(select(User).where(User.email == "history-owner@example.com"))
+        member = db.scalar(
+            select(User).where(User.email == "history-member@example.com")
+        )
+        outsider = db.scalar(
+            select(User).where(User.email == "history-outsider@example.com")
+        )
+
+        db.add_all(
+            [
+                AuditLog(
+                    actor_id=owner.id,
+                    action="medical.read",
+                    target_id=member.id,
+                    details={"test": "private"},
+                    at=datetime.now(UTC),
+                ),
+                AuditLog(
+                    actor_id=member.id,
+                    action="sharing.updated",
+                    target_id=owner.id,
+                    at=datetime.now(UTC),
+                ),
+                AuditLog(
+                    actor_id=member.id,
+                    action="medical.read",
+                    target_id=outsider.id,
+                    at=datetime.now(UTC),
+                ),
+                AuditLog(
+                    actor_id=owner.id,
+                    action="auth.login",
+                    target_id=owner.id,
+                    at=datetime.now(UTC),
+                ),
+            ]
+        )
+        db.commit()
+
+    response = client.get(
+        "/api/v1/me/access-history",
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+
+    entries = response.json()
+    actions = {entry["action"] for entry in entries}
+
+    assert actions == {"medical.read", "sharing.updated"}
+    assert len(entries) == 2
+    assert all("details" not in entry for entry in entries)
+
+
+def test_access_history_legacy_path_remains_available(
+    client: TestClient,
+) -> None:
+    register(client, "history-legacy@example.com")
+    token = login(client, "history-legacy@example.com").json()["access_token"]
+
+    response = client.get(
+        "/api/v1/users/me/access-history",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
