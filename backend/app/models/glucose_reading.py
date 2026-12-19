@@ -24,9 +24,9 @@ class GlucoseReading(Base):
             name="ck_glucose_reading_valid_value",
         ),
         UniqueConstraint(
-            "patient_id",
+            "profile_id",
             "client_uuid",
-            name="uq_glucose_reading_patient_client",
+            name="uq_glucose_reading_profile_client",
         ),
     )
 
@@ -35,8 +35,10 @@ class GlucoseReading(Base):
         default=uuid.uuid4,
     )
 
-    patient_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("user.id", ondelete="CASCADE"),
+    # The PatientProfile this row belongs to (not a user id). RESTRICT: medical
+    # history is never removed by deleting a profile (Stage 4).
+    profile_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("patient_profile.id", ondelete="RESTRICT"),
         nullable=False,
         index=True,
     )

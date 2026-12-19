@@ -1,0 +1,195 @@
+@startuml
+' Figure 4 - Data model (target after the PatientProfile refactoring).
+' Stage status is listed in the legend and in docs/architecture.md, section 5.
+skinparam shadowing false
+skinparam defaultFontName Arial
+skinparam defaultFontSize 12
+skinparam linetype ortho
+skinparam nodesep 45
+skinparam ranksep 60
+skinparam ArrowColor #555555
+skinparam class {
+  BackgroundColor #FFFFFF
+  BorderColor #8A94A6
+  HeaderBackgroundColor #E8F0FC
+  FontStyle bold
+}
+hide circle
+hide methods
+
+entity "user" as user {
+  * id : uuid
+  --
+  email : text (unique)
+  password_hash : text (bcrypt; NULL once deleted)
+  role : patient | parent | doctor | admin
+  language : kk | ru | en
+  doctor_verification_status :
+    PENDING_VERIFICATION | VERIFIED | REJECTED
+    (doctors only, else NULL)
+  deleted_at : timestamp (NULL = active;
+    set = anonymised placeholder)
+}
+
+entity "patient_profile" as profile #FFFDF2 {
+  * id : uuid  <<own identity>>
+  --
+  user_id : uuid <<FK, nullable, unique>>
+    owner login; NULL = child without account
+    or owner account deleted
+  created_by_id : uuid <<FK, nullable>>
+  date_of_birth : date
+  diabetes_type : 1 | 2
+  treatment_type : insulin | tablets
+  units : mmol/L | mg/dL
+  thresholds, quiet_hours
+  carb_ratio (doctor-set), max_single_dose
+}
+
+entity "care_link" as care_link {
+  * id : uuid
+  --
+  profile_id : uuid <<FK>>
+  member_id : uuid <<FK user>>
+  role : parent | doctor
+  visibility : alerts_only | full
+  status : active | revoked
+  legal_representative_consent : bool
+  created_at, revoked_at
+}
+
+entity "invite_code" as invite_code {
+  * id : uuid
+  --
+  profile_id : uuid <<FK>>
+  code : sha256 hash
+  for_role : parent | doctor
+    | patient (account claim)
+  expires_at, used
+}
+
+entity "glucose_reading" as reading {
+  * id : uuid
+  --
+  profile_id : uuid <<FK>>
+  created_by_id : uuid <<FK user>>
+  client_uuid (dedup)
+  value_mmol : numeric
+  measured_at
+  tag : fasting | before_meal | after_meal
+    | bedtime | night
+  context : stress, sport, sleep
+  level : urgent_low | low | in_range
+    | high | urgent_high
+}
+
+entity "log_entry" as log_entry {
+  * id : uuid
+  --
+  profile_id : uuid <<FK>>
+  created_by_id : uuid <<FK user>>
+  kind : meal | insulin | medication
+    | activity | symptom
+  at : timestamp
+  value, details
+}
+
+entity "risk_prediction" as risk {
+  * id : uuid
+  --
+  profile_id : uuid <<FK>>
+  night_date
+  risk_level : low | medium | high
+    | not_enough_data
+  probability, top_factors : json
+  model_version
+}
+
+entity "reminder" as reminder {
+  * id : uuid
+  --
+  profile_id : uuid <<FK>>
+  created_by_id : uuid <<FK user>>
+  kind : measure | medication | meal
+  time, enabled
+}
+
+entity "alert" as alert {
+  * id : uuid
+  --
+  reading_id : uuid <<FK>>
+  level : urgent_low | low | high | urgent_high
+  state, created_at, acknowledged_at
+}
+
+entity "alert_delivery" as delivery {
+  * id : uuid
+  --
+  alert_id : uuid <<FK>>
+  recipient_id : uuid <<FK user>>
+  status, attempts, delivered_at
+}
+
+entity "device_token" as device_token {
+  * id : uuid
+  --
+  user_id : uuid <<FK>>
+  token, platform
+}
+
+entity "ai_coach_message" as coach {
+  * id : uuid
+  --
+  user_id : uuid <<FK>>
+  role : user | assistant
+  content, created_at
+  (deleted with the account)
+}
+
+entity "audit_log" as audit {
+  * id : uuid
+  --
+  actor_id : uuid <<FK user, RESTRICT>>
+  action : text
+  target_id : uuid
+  details : json
+  at : timestamp
+  (append-only)
+}
+
+user |o..o| profile : owns >
+user ||..o{ profile : created_by >
+user ||..o{ care_link : member >
+profile ||--o{ care_link : patient side >
+profile ||--o{ invite_code
+profile ||--o{ reading
+profile ||--o{ log_entry
+profile ||--o{ risk
+profile ||--o{ reminder
+reading ||--o{ alert
+alert ||--o{ delivery
+user ||..o{ delivery : recipient >
+user ||..o{ device_token
+user ||..o{ coach
+user |o..o{ audit : actor >
+
+legend bottom left
+  <b>Ownership and deletion rules</b>
+  Medical records, reminders, care links and invites belong to patient_profile,
+  not to the login account. A child under 11 has a profile with user_id = NULL.
+  Deleting an account: the user row becomes an anonymised placeholder (deleted_at set),
+  profile.user_id set to NULL, medical history kept, care links revoked (rows kept; a minor's
+  consented parents stay linked as guardians), device tokens removed, unused invites expired,
+  AI coach history removed, new audit_log rows written. Deleting or unlinking the last guardian
+  of a profile without an account: refused (409). FKs to user and patient_profile: RESTRICT.
+  created_by_id on records separates entries made by the patient from entries made by a parent.
+  Solid lines: profile-owned data. Dotted lines: account-owned data and references.
+
+  <b>Implementation status</b>
+  Stage 1 (migration b3e8d5f0c1a7): patient_profile.id, nullable unique user_id, created_by_id.
+  Stage 3 (migration c5f1a9e2d7b3): records, links and invites reference profile_id.
+  Stage 4 (migration d9e4b7a2c6f8): account deletion keeps the profile; FKs RESTRICT.
+  Stages 5-6: child profiles, created_by_id on entries and account claim.
+  ai_coach_message is planned with the AI Coach module.
+endlegend
+@enduml

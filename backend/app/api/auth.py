@@ -1,13 +1,22 @@
 from typing import Annotated
 
 from app.core.database import get_db
-from app.schemas.auth import LoginRequest, RegisterRequest, TokenResponse
+from app.schemas.auth import (
+    InvitationRegisterRequest,
+    LoginRequest,
+    RegisterRequest,
+    TokenResponse,
+)
 from app.schemas.users import UserPublic
 from app.services.auth import (
     DuplicateEmailError,
+    InvalidInvitationError,
+    InvitationConsentNotApplicableError,
+    InvitationConsentRequiredError,
     authenticate_user,
     issue_access_token,
     register_user,
+    register_user_with_invitation,
 )
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
@@ -32,6 +41,44 @@ def registration(
             detail="An account with this email already exists",
         ) from None
     return user
+
+
+@router.post(
+    "/register-with-invitation",
+    response_model=TokenResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def invitation_registration(
+    request: InvitationRegisterRequest,
+    db: Annotated[Session, Depends(get_db)],
+) -> TokenResponse:
+    try:
+        user = register_user_with_invitation(db, request)
+    except DuplicateEmailError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email already exists",
+        ) from None
+    except InvalidInvitationError:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invitation is invalid or unavailable",
+        ) from None
+    except InvitationConsentRequiredError:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Legal representative consent required",
+        ) from None
+    except InvitationConsentNotApplicableError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Consent applies only to parent links",
+        ) from None
+
+    return TokenResponse(
+        access_token=issue_access_token(user),
+        user=user,
+    )
 
 
 @router.post("/login", response_model=TokenResponse)

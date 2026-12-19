@@ -1,3 +1,5 @@
+import hashlib
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Annotated
@@ -5,6 +7,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from app.api.dependencies import (
+    PatientAccess,
     _check_access,
     get_current_user,
     get_db,
@@ -130,6 +133,47 @@ def login(client: TestClient, email: str, password: str = "correct-horse-battery
     )
 
 
+def create_invitation(
+    client: TestClient,
+    patient_email: str,
+    role: str,
+    date_of_birth: str | None = "1990-01-01",
+) -> str:
+    profile = {"date_of_birth": date_of_birth}
+    assert register(client, patient_email, profile=profile).status_code == 201
+    token = login(client, patient_email).json()["access_token"]
+    response = client.post(
+        "/api/v1/invites",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"for_role": role},
+    )
+    assert response.status_code == 201
+    return response.json()["code"]
+
+
+def add_patient(
+    db: Session, email: str, *, date_of_birth: date | None = None
+) -> tuple[User, PatientProfile]:
+    """Create a patient account with a profile whose id differs from the user id."""
+    patient = User(email=email, password_hash="test", role="patient")
+    db.add(patient)
+    db.flush()
+    profile = PatientProfile(
+        user_id=patient.id, created_by_id=patient.id, date_of_birth=date_of_birth
+    )
+    db.add(profile)
+    db.flush()
+    assert profile.id != patient.id
+    return patient, profile
+
+
+def profile_id_of(db: Session, user_id: UUID) -> UUID:
+    """Profile id of a patient account (never equal to the user id in tests)."""
+    profile = db.scalar(select(PatientProfile).where(PatientProfile.user_id == user_id))
+    assert profile is not None and profile.id != user_id
+    return profile.id
+
+
 def test_registration_creates_patient_and_hashes_password(
     client: TestClient,
     api_engine,
@@ -154,8 +198,13 @@ def test_registration_creates_patient_and_hashes_password(
 
     with Session(api_engine) as db:
         user = db.scalar(select(User).where(User.email == body["email"]))
-        profile = db.get(PatientProfile, user.id)
+        profile = db.scalar(
+            select(PatientProfile).where(PatientProfile.user_id == user.id)
+        )
         assert user.password_hash != "correct-horse-battery"
+        # The profile has its own identity, created by the patient.
+        assert profile.id != user.id
+        assert profile.created_by_id == user.id
         assert profile.diabetes_type == "1"
         assert profile.treatment_type == "insulin"
         assert profile.units == "mg/dL"
@@ -331,6 +380,8 @@ def test_patient_profile_can_be_retrieved(client: TestClient) -> None:
     assert response.status_code == 200
     assert response.json()["diabetes_type"] == "2"
     assert response.json()["units"] == "mmol/L"
+    assert response.json()["id"] != response.json()["user_id"]
+    assert "created_by_id" not in response.json()
     assert "password_hash" not in response.json()
 
 
@@ -449,15 +500,17 @@ def test_user_data_export_is_scoped_and_redacts_secrets(
             select(User).where(User.email == "export-caregiver@example.com")
         )
         assert owner is not None and outsider is not None and caregiver is not None
+        owner_profile_id = profile_id_of(db, owner.id)
+        outsider_profile_id = profile_id_of(db, outsider.id)
 
         owner_reading = GlucoseReading(
-            patient_id=owner.id,
+            profile_id=owner_profile_id,
             client_uuid=uuid4(),
             value_mmol=Decimal("5.60"),
             measured_at=now,
         )
         outsider_reading = GlucoseReading(
-            patient_id=outsider.id,
+            profile_id=outsider_profile_id,
             client_uuid=uuid4(),
             value_mmol=Decimal("15.20"),
             measured_at=now,
@@ -491,58 +544,58 @@ def test_user_data_export_is_scoped_and_redacts_secrets(
             status="failed",
         )
         owner_log = LogEntry(
-            patient_id=owner.id,
+            profile_id=owner_profile_id,
             kind="meal",
             value="owner-private-meal",
             at=now,
         )
         outsider_log = LogEntry(
-            patient_id=outsider.id,
+            profile_id=outsider_profile_id,
             kind="meal",
             value="outsider-private-meal",
             at=now,
         )
         owner_risk = RiskPrediction(
-            patient_id=owner.id,
+            profile_id=owner_profile_id,
             night_date=date.today(),
             risk_level="low",
             probability=Decimal("0.1250"),
             model_version="test-model",
         )
         outsider_risk = RiskPrediction(
-            patient_id=outsider.id,
+            profile_id=outsider_profile_id,
             night_date=date.today(),
             risk_level="high",
             model_version="outsider-model",
         )
         owner_reminder = Reminder(
-            user_id=owner.id,
+            profile_id=owner_profile_id,
             kind="medication",
             time=time(8, 30),
         )
         outsider_reminder = Reminder(
-            user_id=outsider.id,
+            profile_id=outsider_profile_id,
             kind="medication",
             time=time(9, 0),
         )
         owner_link = CareLink(
-            patient_id=owner.id,
+            profile_id=owner_profile_id,
             member_id=caregiver.id,
             role="parent",
         )
         outsider_link = CareLink(
-            patient_id=outsider.id,
+            profile_id=outsider_profile_id,
             member_id=owner.id,
             role="doctor",
         )
         owner_invite = InviteCode(
-            patient_id=owner.id,
+            profile_id=owner_profile_id,
             code="owner-secret-invite-code",
             for_role="parent",
             expires_at=now + timedelta(days=1),
         )
         outsider_invite = InviteCode(
-            patient_id=outsider.id,
+            profile_id=outsider_profile_id,
             code="outsider-secret-invite-code",
             for_role="doctor",
             expires_at=now + timedelta(days=1),
@@ -599,6 +652,9 @@ def test_user_data_export_is_scoped_and_redacts_secrets(
             str(outsider_alert_delivery_to_owner.id),
         }
         expected_owner_link_ids = {str(owner_link.id), str(outsider_link.id)}
+        expected_owner_id = str(owner.id)
+        expected_profile_id = str(owner_profile_id)
+        expected_outsider_profile_id = str(outsider_profile_id)
 
     response = client.get(
         "/api/v1/users/me/export",
@@ -631,6 +687,24 @@ def test_user_data_export_is_scoped_and_redacts_secrets(
     assert exported["patient_profile"]["thresholds"] == {
         "low": 3.9,
         "high": 10.0,
+    }
+    assert exported["patient_profile"]["user_id"] == exported["user"]["id"]
+    assert exported["patient_profile"]["created_by_id"] == exported["user"]["id"]
+    assert exported["patient_profile"]["id"] != exported["user"]["id"]
+    # Export 1.1: patient_id (kept for 1.0 clients) and profile_id both hold the
+    # PatientProfile id; reminders keep user_id for 1.0 clients.
+    assert exported["export_version"] == "1.1"
+    assert exported["patient_profile"]["id"] == expected_profile_id
+    for section in ("glucose_readings", "log_entries", "risk_predictions"):
+        for row in exported[section]:
+            assert row["patient_id"] == row["profile_id"] == expected_profile_id
+    assert exported["reminders"][0]["profile_id"] == expected_profile_id
+    assert exported["reminders"][0]["user_id"] == expected_owner_id
+    assert {
+        (row["patient_id"], row["profile_id"]) for row in exported["care_links"]
+    } == {
+        (expected_profile_id, expected_profile_id),
+        (expected_outsider_profile_id, expected_outsider_profile_id),
     }
     assert [row["id"] for row in exported["glucose_readings"]] == [
         expected_owner_reading_id
@@ -702,12 +776,16 @@ def test_user_data_export_returns_empty_collections(
         assert exported[collection] == []
 
 
-def test_account_deletion_removes_owned_data_and_preserves_audit_log(
+def test_account_deletion_keeps_history_and_anonymises_the_account(
     client: TestClient,
     api_engine,
 ) -> None:
-    register(client, "delete-owner@example.com")
-    register(client, "delete-member@example.com")
+    # Stage 4: the account becomes an anonymised placeholder; the profile and
+    # every record, alert, delivery, link row, invite row and audit row stay.
+    register(
+        client, "delete-owner@example.com", profile={"date_of_birth": "1990-01-01"}
+    )
+    register(client, "delete-member@example.com", role="parent")
     token = login(client, "delete-owner@example.com").json()["access_token"]
 
     with Session(api_engine) as db:
@@ -718,32 +796,35 @@ def test_account_deletion_removes_owned_data_and_preserves_audit_log(
         assert owner is not None and member is not None
         owner_id = owner.id
         member_id = member.id
+        owner_profile_id = profile_id_of(db, owner_id)
 
         reading = GlucoseReading(
-            patient_id=owner_id,
+            profile_id=owner_profile_id,
             client_uuid=uuid4(),
             value_mmol=Decimal("5.60"),
             measured_at=datetime.now(UTC),
         )
         log_entry = LogEntry(
-            patient_id=owner_id,
+            profile_id=owner_profile_id,
             kind="meal",
             value="account-deletion-test",
         )
         risk = RiskPrediction(
-            patient_id=owner_id,
+            profile_id=owner_profile_id,
             night_date=date.today(),
             risk_level="low",
             model_version="test-model",
         )
-        reminder = Reminder(user_id=owner_id, kind="medication", time=time(8, 0))
+        reminder = Reminder(
+            profile_id=owner_profile_id, kind="medication", time=time(8, 0)
+        )
         care_link = CareLink(
-            patient_id=owner_id,
+            profile_id=owner_profile_id,
             member_id=member_id,
             role="parent",
         )
         invite = InviteCode(
-            patient_id=owner_id,
+            profile_id=owner_profile_id,
             code=f"delete-test-{uuid4()}",
             for_role="parent",
             expires_at=datetime.now(UTC) + timedelta(days=1),
@@ -778,13 +859,22 @@ def test_account_deletion_removes_owned_data_and_preserves_audit_log(
         )
         db.add(delivery)
         db.commit()
-        audit_id = audit.id
-        reading_id = reading.id
-        alert_id = alert.id
+        ids = {
+            AuditLog: audit.id,
+            GlucoseReading: reading.id,
+            LogEntry: log_entry.id,
+            RiskPrediction: risk.id,
+            Reminder: reminder.id,
+            Alert: alert.id,
+            AlertDelivery: delivery.id,
+        }
+        link_id, invite_id = care_link.id, invite.id
 
-    response = client.delete(
+    response = client.request(
+        "DELETE",
         "/api/v1/users/me",
         headers={"Authorization": f"Bearer {token}"},
+        json={"password": "correct-horse-battery"},
     )
 
     assert response.status_code == 204
@@ -796,31 +886,38 @@ def test_account_deletion_removes_owned_data_and_preserves_audit_log(
         ).status_code
         == 401
     )
+    assert login(client, "delete-owner@example.com").status_code == 401
 
     with Session(api_engine) as db:
-        assert db.get(User, owner_id) is None
-        assert db.get(User, member_id) is not None
-        retained_audit = db.get(AuditLog, audit_id)
-        assert retained_audit is not None
-        assert retained_audit.actor_id is None
+        placeholder = db.get(User, owner_id)
+        assert placeholder is not None
+        assert placeholder.deleted_at is not None
+        assert placeholder.password_hash is None
+        assert placeholder.email == f"deleted-{owner_id}@deleted.invalid"
+        assert db.get(User, member_id).deleted_at is None
+
+        retained_audit = db.get(AuditLog, ids[AuditLog])
+        assert retained_audit.actor_id == owner_id
         assert retained_audit.action == "account.deletion.test"
         assert retained_audit.target_id == audit_target_id
         assert retained_audit.details == audit_details
         assert retained_audit.at == audit_time
 
-        for model, predicate in (
-            (PatientProfile, PatientProfile.user_id == owner_id),
-            (GlucoseReading, GlucoseReading.patient_id == owner_id),
-            (LogEntry, LogEntry.patient_id == owner_id),
-            (RiskPrediction, RiskPrediction.patient_id == owner_id),
-            (Alert, Alert.reading_id == reading_id),
-            (AlertDelivery, AlertDelivery.alert_id == alert_id),
-            (Reminder, Reminder.user_id == owner_id),
-            (CareLink, CareLink.patient_id == owner_id),
-            (InviteCode, InviteCode.patient_id == owner_id),
-            (DeviceToken, DeviceToken.user_id == owner_id),
-        ):
-            assert db.scalars(select(model).where(predicate)).all() == []
+        profile = db.get(PatientProfile, owner_profile_id)
+        assert profile is not None and profile.user_id is None
+        for model, row_id in ids.items():
+            assert db.get(model, row_id) is not None, model.__tablename__
+        assert db.get(AlertDelivery, ids[AlertDelivery]).recipient_id == member_id
+
+        link = db.get(CareLink, link_id)
+        assert link.status == "revoked" and link.revoked_at is not None
+        kept_invite = db.get(InviteCode, invite_id)
+        assert kept_invite.used is False
+        assert kept_invite.expires_at <= datetime.now(UTC)
+        assert (
+            db.scalars(select(DeviceToken).where(DeviceToken.user_id == owner_id)).all()
+            == []
+        )
 
 
 def test_account_deletion_requires_authentication(client: TestClient) -> None:
@@ -837,14 +934,19 @@ def test_account_deletion_does_not_delete_another_user(
     target = register(client, "delete-target@example.com").json()
     token = login(client, "delete-caller@example.com").json()["access_token"]
 
-    response = client.delete(
+    response = client.request(
+        "DELETE",
         "/api/v1/users/me",
         headers={"Authorization": f"Bearer {token}"},
+        json={"password": "correct-horse-battery"},
     )
 
     assert response.status_code == 204
     with Session(api_engine) as db:
-        assert db.get(User, UUID(target["id"])) is not None
+        other = db.get(User, UUID(target["id"]))
+        assert other is not None
+        assert other.deleted_at is None
+        assert other.email == "delete-target@example.com"
 
 
 def test_profile_patch_accepts_null_for_nullable_model_fields(
@@ -955,7 +1057,9 @@ def test_user_cannot_access_or_modify_another_users_profile(
     assert cross_user_get.status_code == 404
     assert cross_user_patch.status_code == 404
     with Session(api_engine) as db:
-        other_profile = db.get(PatientProfile, other["id"])
+        other_profile = db.scalar(
+            select(PatientProfile).where(PatientProfile.user_id == other["id"])
+        )
         assert other_profile.units == "mg/dL"
 
 
@@ -1075,9 +1179,12 @@ def test_invite_acceptance_is_single_use_and_revocation_is_immediate(
     with Session(api_engine) as db:
         links_for_pair = db.scalars(
             select(CareLink).where(
-                CareLink.patient_id
-                == db.scalar(
-                    select(User.id).where(User.email == "dip24-patient@example.com")
+                CareLink.profile_id
+                == profile_id_of(
+                    db,
+                    db.scalar(
+                        select(User.id).where(User.email == "dip24-patient@example.com")
+                    ),
                 ),
                 CareLink.member_id == parent_id,
             )
@@ -1151,6 +1258,9 @@ def test_invite_creation_role_matrix(
             role=role,
         )
         db.add(user)
+        db.flush()
+        if role == "patient":
+            db.add(PatientProfile(user_id=user.id, created_by_id=user.id))
         db.commit()
         token = create_access_token(user.id, role)
     response = client.post(
@@ -1262,7 +1372,7 @@ def test_parent_invite_consent_for_unknown_or_adult_age(
         )
         db.add(parent)
         db.commit()
-        patient_id = patient.id
+        patient_profile_id = profile_id_of(db, patient.id)
         parent_id = parent.id
 
     response = client.post(
@@ -1274,13 +1384,12 @@ def test_parent_invite_consent_for_unknown_or_adult_age(
         },
     )
     assert response.status_code == expected_status
-
     if expected_status == 201:
         assert response.json()["legal_representative_consent"] is consent
         with Session(api_engine) as db:
             link = db.scalar(
                 select(CareLink).where(
-                    CareLink.patient_id == patient_id,
+                    CareLink.profile_id == patient_profile_id,
                     CareLink.member_id == parent_id,
                 )
             )
@@ -1288,21 +1397,326 @@ def test_parent_invite_consent_for_unknown_or_adult_age(
             assert link.legal_representative_consent is consent
 
 
+@pytest.mark.parametrize("role", ["parent", "doctor"])
+def test_new_care_team_user_registers_through_invitation_atomically(
+    client: TestClient, api_engine, role: str
+) -> None:
+    raw_code = create_invitation(
+        client,
+        f"new-account-patient-{role}@example.com",
+        role,
+    )
+    response = client.post(
+        "/api/v1/auth/register-with-invitation",
+        json={
+            "email": f"new-{role}@example.com",
+            "password": "correct-horse-battery",
+            "code": raw_code,
+            "legal_representative_consent": False,
+        },
+    )
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["user"]["role"] == role
+    assert body["user"]["email"] == f"new-{role}@example.com"
+    assert body["token_type"] == "bearer"
+    assert decode_access_token(body["access_token"])["sub"] == body["user"]["id"]
+    assert "password" not in body["user"]
+    assert "password_hash" not in body["user"]
+
+    with Session(api_engine) as db:
+        user = db.scalar(select(User).where(User.email == body["user"]["email"]))
+        invite = db.scalar(
+            select(InviteCode).where(
+                InviteCode.profile_id
+                == profile_id_of(
+                    db,
+                    db.scalar(
+                        select(User.id).where(
+                            User.email == f"new-account-patient-{role}@example.com"
+                        )
+                    ),
+                )
+            )
+        )
+        link = db.scalar(select(CareLink).where(CareLink.member_id == user.id))
+        audit = db.scalar(
+            select(AuditLog).where(
+                AuditLog.actor_id == user.id,
+                AuditLog.action == "sharing.invite_accepted",
+            )
+        )
+        assert user.password_hash != "correct-horse-battery"
+        assert user.role == role
+        assert (
+            db.scalar(select(PatientProfile).where(PatientProfile.user_id == user.id))
+            is None
+        )
+        assert invite.used is True
+        assert invite.code != raw_code
+        assert link is not None
+        assert link.role == role
+        assert link.status == "active"
+        assert link.visibility == "full"
+        assert audit is not None
+        patient_profile = db.get(PatientProfile, link.profile_id)
+        # Audit rows name the patient's profile, not the patient's account.
+        assert audit.target_id == patient_profile.id == invite.profile_id
+        assert audit.target_id != patient_profile.user_id
+        assert audit.details == {"role": role}
+        assert raw_code not in str(audit.details)
+
+
+@pytest.mark.parametrize(
+    ("date_of_birth", "consent", "expected_status"),
+    [
+        (None, False, 403),
+        (None, True, 201),
+        ("2012-01-01", False, 403),
+        ("2012-01-01", True, 201),
+        ("1990-01-01", False, 201),
+    ],
+)
+def test_invitation_registration_enforces_parent_consent(
+    client: TestClient,
+    api_engine,
+    date_of_birth: str | None,
+    consent: bool,
+    expected_status: int,
+) -> None:
+    suffix = f"{date_of_birth or 'unknown'}-{consent}"
+    raw_code = create_invitation(
+        client,
+        f"parent-consent-patient-{suffix}@example.com",
+        "parent",
+        date_of_birth,
+    )
+    response = client.post(
+        "/api/v1/auth/register-with-invitation",
+        json={
+            "email": f"parent-consent-{suffix}@example.com",
+            "password": "correct-horse-battery",
+            "code": raw_code,
+            "legal_representative_consent": consent,
+        },
+    )
+
+    assert response.status_code == expected_status
+    body = response.json() if expected_status == 201 else None
+    with Session(api_engine) as db:
+        member = db.get(User, body["user"]["id"]) if body else None
+        invite = db.scalar(
+            select(InviteCode).where(
+                InviteCode.code == hashlib.sha256(raw_code.encode()).hexdigest()
+            )
+        )
+        if expected_status == 201:
+            link = db.scalar(select(CareLink).where(CareLink.member_id == member.id))
+            assert link.legal_representative_consent is consent
+            assert invite.used is True
+        else:
+            assert member is None
+            assert invite.used is False
+
+
+def test_invitation_registration_rejects_invalid_expired_and_used_codes(
+    client: TestClient, api_engine
+) -> None:
+    expired_code = create_invitation(
+        client, "expired-registration-patient@example.com", "doctor"
+    )
+    used_code = create_invitation(
+        client, "used-registration-patient@example.com", "doctor"
+    )
+    with Session(api_engine) as db:
+        expired = db.scalar(
+            select(InviteCode).where(
+                InviteCode.code == hashlib.sha256(expired_code.encode()).hexdigest()
+            )
+        )
+        expired.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        db.commit()
+
+    first_use = client.post(
+        "/api/v1/auth/register-with-invitation",
+        json={
+            "email": "used-once@example.com",
+            "password": "correct-horse-battery",
+            "code": used_code,
+        },
+    )
+    assert first_use.status_code == 201
+    for code, email in [
+        ("x" * 32, "invalid-code@example.com"),
+        (expired_code, "expired-code@example.com"),
+        (used_code, "replayed-code@example.com"),
+    ]:
+        rejected = client.post(
+            "/api/v1/auth/register-with-invitation",
+            json={
+                "email": email,
+                "password": "correct-horse-battery",
+                "code": code,
+            },
+        )
+        assert rejected.status_code == 403
+
+
+def test_invitation_registration_cannot_change_existing_patient_role(
+    client: TestClient, api_engine
+) -> None:
+    raw_code = create_invitation(client, "existing-role-patient@example.com", "parent")
+    registered = register(client, "existing-patient@example.com")
+    assert registered.status_code == 201
+    response = client.post(
+        "/api/v1/auth/register-with-invitation",
+        json={
+            "email": "existing-patient@example.com",
+            "password": "correct-horse-battery",
+            "code": raw_code,
+            "legal_representative_consent": True,
+        },
+    )
+
+    assert response.status_code == 409
+    with Session(api_engine) as db:
+        patient = db.scalar(
+            select(User).where(User.email == "existing-patient@example.com")
+        )
+        invite = db.scalar(
+            select(InviteCode).where(
+                InviteCode.code == hashlib.sha256(raw_code.encode()).hexdigest()
+            )
+        )
+        assert patient.role == "patient"
+        assert invite.used is False
+        assert (
+            db.scalar(select(CareLink).where(CareLink.member_id == patient.id)) is None
+        )
+
+
+def test_invitation_registration_rejects_frontend_role_override(
+    client: TestClient,
+) -> None:
+    raw_code = create_invitation(
+        client, "no-role-override-patient@example.com", "parent"
+    )
+    response = client.post(
+        "/api/v1/auth/register-with-invitation",
+        json={
+            "email": "no-role-override@example.com",
+            "password": "correct-horse-battery",
+            "code": raw_code,
+            "role": "doctor",
+            "legal_representative_consent": True,
+        },
+    )
+    assert response.status_code == 422
+
+
+def test_invitation_registration_rolls_back_user_and_invite_if_audit_fails(
+    client: TestClient, api_engine
+) -> None:
+    raw_code = create_invitation(client, "rollback-patient@example.com", "doctor")
+
+    def fail_audit_insert(_conn, _cursor, statement, _parameters, _context, _many):
+        if "INSERT INTO audit_log" in statement:
+            raise RuntimeError("synthetic audit insert failure")
+
+    event.listen(api_engine, "before_cursor_execute", fail_audit_insert)
+    try:
+        with pytest.raises(RuntimeError, match="synthetic audit insert failure"):
+            client.post(
+                "/api/v1/auth/register-with-invitation",
+                json={
+                    "email": "atomic-rollback@example.com",
+                    "password": "correct-horse-battery",
+                    "code": raw_code,
+                },
+            )
+    finally:
+        event.remove(api_engine, "before_cursor_execute", fail_audit_insert)
+
+    with Session(api_engine) as db:
+        invite = db.scalar(
+            select(InviteCode).where(
+                InviteCode.code == hashlib.sha256(raw_code.encode()).hexdigest()
+            )
+        )
+        assert invite.used is False
+        assert (
+            db.scalar(select(User).where(User.email == "atomic-rollback@example.com"))
+            is None
+        )
+        assert (
+            db.scalars(
+                select(CareLink).where(CareLink.profile_id == invite.profile_id)
+            ).all()
+            == []
+        )
+        assert (
+            db.scalar(
+                select(AuditLog).where(AuditLog.action == "sharing.invite_accepted")
+            )
+            is None
+        )
+
+
+def test_concurrent_invitation_registration_consumes_code_once(
+    client: TestClient, api_engine
+) -> None:
+    raw_code = create_invitation(
+        client, "concurrent-registration-patient@example.com", "doctor"
+    )
+
+    def accept(email: str):
+        return client.post(
+            "/api/v1/auth/register-with-invitation",
+            json={
+                "email": email,
+                "password": "correct-horse-battery",
+                "code": raw_code,
+            },
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(
+            pool.map(
+                accept, ["concurrent-one@example.com", "concurrent-two@example.com"]
+            )
+        )
+
+    assert sorted(response.status_code for response in responses) == [201, 403]
+    with Session(api_engine) as db:
+        users = db.scalars(
+            select(User).where(
+                User.email.in_(
+                    ["concurrent-one@example.com", "concurrent-two@example.com"]
+                )
+            )
+        ).all()
+        assert len(users) == 1
+        links = db.scalars(
+            select(CareLink).where(CareLink.member_id == users[0].id)
+        ).all()
+        assert len(links) == 1
+
+
 def test_access_visibility_role_revocation_and_audit(
     api_engine,
 ) -> None:
     with Session(api_engine) as db:
-        patient = User(
-            email="rbac-patient@example.com", password_hash="test", role="patient"
+        patient, profile = add_patient(
+            db, "rbac-patient@example.com", date_of_birth=date(2010, 1, 1)
         )
         parent = User(
             email="rbac-parent@example.com", password_hash="test", role="parent"
         )
-        db.add_all([patient, parent])
+        db.add(parent)
         db.flush()
-        db.add(PatientProfile(user_id=patient.id, date_of_birth=date(2010, 1, 1)))
         link = CareLink(
-            patient_id=patient.id,
+            profile_id=profile.id,
             member_id=parent.id,
             role="parent",
             visibility="alerts_only",
@@ -1311,10 +1725,15 @@ def test_access_visibility_role_revocation_and_audit(
         )
         db.add(link)
         db.commit()
+        profile_id = profile.id
         with pytest.raises(HTTPException) as denied:
-            _check_access(db, parent, patient.id, resource="glucose")
+            _check_access(db, parent, profile_id, resource="glucose")
         assert denied.value.status_code == 403
-        _check_access(db, parent, patient.id, resource="alerts")
+        # The patient's user id is not a profile id and grants nothing.
+        with pytest.raises(HTTPException) as by_user_id:
+            _check_access(db, parent, patient.id, resource="alerts")
+        assert by_user_id.value.status_code == 403
+        _check_access(db, parent, profile_id, resource="alerts")
         assert db.in_transaction()
         assert db.scalar(select(AuditLog).where(AuditLog.action == "medical.read"))
         db.commit()
@@ -1323,7 +1742,7 @@ def test_access_visibility_role_revocation_and_audit(
                 select(AuditLog).where(
                     AuditLog.action == "medical.read",
                     AuditLog.actor_id == parent.id,
-                    AuditLog.target_id == patient.id,
+                    AuditLog.target_id == profile_id,
                 )
             )
             assert audit is not None
@@ -1336,7 +1755,7 @@ def test_access_visibility_role_revocation_and_audit(
                 _check_access(
                     next_request_db,
                     current_parent,
-                    patient.id,
+                    profile_id,
                     resource="alerts",
                 )
             assert revoked.value.status_code == 403
@@ -1346,21 +1765,15 @@ def test_require_access_dependency_reads_patient_id_from_path_and_rechecks_revok
     api_engine,
 ) -> None:
     with Session(api_engine) as db:
-        patient = User(
-            email="factory-patient@example.com", password_hash="test", role="patient"
-        )
+        patient, profile = add_patient(db, "factory-patient@example.com")
+        _, other_profile = add_patient(db, "factory-other-patient@example.com")
         parent = User(
             email="factory-parent@example.com", password_hash="test", role="parent"
         )
-        other_patient = User(
-            email="factory-other-patient@example.com",
-            password_hash="test",
-            role="patient",
-        )
-        db.add_all([patient, parent, other_patient])
+        db.add(parent)
         db.flush()
         link = CareLink(
-            patient_id=patient.id,
+            profile_id=profile.id,
             member_id=parent.id,
             role="parent",
             visibility="full",
@@ -1369,9 +1782,10 @@ def test_require_access_dependency_reads_patient_id_from_path_and_rechecks_revok
         )
         db.add(link)
         db.commit()
-        patient_id = patient.id
+        patient_user_id = patient.id
+        patient_id = profile.id
         parent_id = parent.id
-        other_patient_id = other_patient.id
+        other_patient_id = other_profile.id
         link_id = link.id
 
     test_app = FastAPI()
@@ -1393,13 +1807,14 @@ def test_require_access_dependency_reads_patient_id_from_path_and_rechecks_revok
     @test_app.get("/patients/{patient_id}/logs")
     def test_only_resource_route(
         patient_id: UUID,
-        link: Annotated[CareLink | None, Depends(require_access("logs"))],
+        access: Annotated[PatientAccess, Depends(require_access("logs"))],
         db: Annotated[Session, Depends(get_db)],
     ):
         db.commit()
         return {
             "patient_id": str(patient_id),
-            "link_id": str(link.id) if link else None,
+            "profile_id": str(access.profile.id),
+            "link_id": str(access.link.id) if access.link else None,
         }
 
     test_app.dependency_overrides[get_db] = override_db
@@ -1410,10 +1825,13 @@ def test_require_access_dependency_reads_patient_id_from_path_and_rechecks_revok
         assert allowed.status_code == 200
         assert allowed.json() == {
             "patient_id": str(patient_id),
+            "profile_id": str(patient_id),
             "link_id": str(link_id),
         }
         wrong_patient = test_client.get(f"/patients/{other_patient_id}/logs")
         assert wrong_patient.status_code == 403
+        by_user_id = test_client.get(f"/patients/{patient_user_id}/logs")
+        assert by_user_id.status_code == 403
 
         with Session(api_engine) as db:
             audit = db.scalar(
@@ -1438,58 +1856,60 @@ def test_parent_access_with_unknown_birth_date_requires_consent(
     api_engine, profile_state: str, consent: bool
 ) -> None:
     with Session(api_engine) as db:
-        patient = User(
-            email=f"unknown-dob-{profile_state}-{consent}@example.com",
-            password_hash="test",
-            role="patient",
-        )
+        email = f"unknown-dob-{profile_state}-{consent}@example.com"
+        if profile_state == "no_date_of_birth":
+            patient, profile = add_patient(db, email, date_of_birth=None)
+            target_id = profile.id
+        else:
+            patient = User(email=email, password_hash="test", role="patient")
+            db.add(patient)
+            db.flush()
+            # Without a profile there is no profile id to address (and no link
+            # can reference one); the user id is not accepted in its place.
+            target_id = patient.id
         parent = User(
             email=f"unknown-dob-parent-{profile_state}-{consent}@example.com",
             password_hash="test",
             role="parent",
         )
-        db.add_all([patient, parent])
+        db.add(parent)
         db.flush()
         if profile_state == "no_date_of_birth":
-            db.add(PatientProfile(user_id=patient.id, date_of_birth=None))
-        db.add(
-            CareLink(
-                patient_id=patient.id,
-                member_id=parent.id,
-                role="parent",
-                visibility="full",
-                status="active",
-                legal_representative_consent=consent,
+            db.add(
+                CareLink(
+                    profile_id=profile.id,
+                    member_id=parent.id,
+                    role="parent",
+                    visibility="full",
+                    status="active",
+                    legal_representative_consent=consent,
+                )
             )
-        )
         db.commit()
-        if consent:
-            result = _check_access(db, parent, patient.id, resource="alerts")
-            assert result is not None
+        if consent and profile_state == "no_date_of_birth":
+            result = _check_access(db, parent, target_id, resource="alerts")
+            assert result.link is not None
             db.rollback()
         else:
             with pytest.raises(HTTPException) as exc_info:
-                _check_access(db, parent, patient.id, resource="alerts")
+                _check_access(db, parent, target_id, resource="alerts")
             assert exc_info.value.status_code == 403
 
 
 def test_audit_record_follows_endpoint_commit_or_rollback(api_engine) -> None:
     with Session(api_engine) as db:
-        patient = User(
-            email="audit-transaction-patient@example.com",
-            password_hash="test",
-            role="patient",
-        )
+        _patient, profile = add_patient(db, "audit-transaction-patient@example.com")
         doctor = User(
             email="audit-transaction-doctor@example.com",
             password_hash="test",
             role="doctor",
+            doctor_verification_status="VERIFIED",
         )
-        db.add_all([patient, doctor])
+        db.add(doctor)
         db.flush()
         db.add(
             CareLink(
-                patient_id=patient.id,
+                profile_id=profile.id,
                 member_id=doctor.id,
                 role="doctor",
                 visibility="full",
@@ -1497,7 +1917,7 @@ def test_audit_record_follows_endpoint_commit_or_rollback(api_engine) -> None:
             )
         )
         db.commit()
-        patient_id = patient.id
+        patient_id = profile.id
         doctor_id = doctor.id
 
     with Session(api_engine) as endpoint_transaction:
@@ -1554,21 +1974,20 @@ def test_resource_access_matrix(
     role: str, visibility: str, resource: str, allowed: bool, api_engine
 ) -> None:
     with Session(api_engine) as db:
-        patient = User(
-            email=f"matrix-patient-{role}-{visibility}-{resource}@example.com",
-            password_hash="test",
-            role="patient",
+        _patient, profile = add_patient(
+            db, f"matrix-patient-{role}-{visibility}-{resource}@example.com"
         )
         member = User(
             email=f"matrix-member-{role}-{visibility}-{resource}@example.com",
             password_hash="test",
             role=role,
+            doctor_verification_status="VERIFIED" if role == "doctor" else None,
         )
-        db.add_all([patient, member])
+        db.add(member)
         db.flush()
         db.add(
             CareLink(
-                patient_id=patient.id,
+                profile_id=profile.id,
                 member_id=member.id,
                 role=role,
                 visibility=visibility,
@@ -1578,46 +1997,45 @@ def test_resource_access_matrix(
         )
         db.commit()
         if allowed:
-            result = _check_access(db, member, patient.id, resource=resource)
-            assert result is not None
+            result = _check_access(db, member, profile.id, resource=resource)
+            assert result.profile.id == profile.id
+            assert result.link is not None
             assert db.in_transaction()
         else:
             with pytest.raises(HTTPException) as exc_info:
-                _check_access(db, member, patient.id, resource=resource)
+                _check_access(db, member, profile.id, resource=resource)
             assert exc_info.value.status_code == 403
 
 
 @pytest.mark.parametrize("resource", ["alerts", "glucose", "logs", "risk"])
 def test_patient_can_access_own_medical_resources(resource: str, api_engine) -> None:
     with Session(api_engine) as db:
-        patient = User(
-            email=f"self-access-{resource}@example.com",
-            password_hash="test",
-            role="patient",
-        )
-        db.add(patient)
+        patient, profile = add_patient(db, f"self-access-{resource}@example.com")
         db.commit()
-        assert _check_access(db, patient, patient.id, resource=resource) is None
+        own = _check_access(db, patient, profile.id, resource=resource)
+        assert own.profile.id == profile.id
+        assert own.link is None
+        # Self-access is by profile id; the account id is not a profile id.
+        with pytest.raises(HTTPException) as by_user_id:
+            _check_access(db, patient, patient.id, resource=resource)
+        assert by_user_id.value.status_code == 403
 
 
 def test_minor_parent_access_requires_legal_representative_consent(api_engine) -> None:
     with Session(api_engine) as db:
-        patient = User(
-            email="minor-no-consent@example.com",
-            password_hash="test",
-            role="patient",
+        _patient, profile = add_patient(
+            db, "minor-no-consent@example.com", date_of_birth=date(2012, 1, 1)
         )
         parent = User(
             email="minor-no-consent-parent@example.com",
             password_hash="test",
             role="parent",
         )
-        db.add_all([patient, parent])
+        db.add(parent)
         db.flush()
-        db.add(PatientProfile(user_id=patient.id, date_of_birth=date(2012, 1, 1)))
         db.add(
             CareLink(
-                patient_id=patient.id,
+                profile_id=profile.id,
                 member_id=parent.id,
                 role="parent",
                 visibility="full",
@@ -1627,7 +2045,7 @@ def test_minor_parent_access_requires_legal_representative_consent(api_engine) -
         )
         db.commit()
         with pytest.raises(HTTPException) as exc_info:
-            _check_access(db, parent, patient.id, resource="alerts")
+            _check_access(db, parent, profile.id, resource="alerts")
         assert exc_info.value.status_code == 403
 
 
@@ -1635,26 +2053,20 @@ def test_cross_user_access_requires_matching_member_role_and_patient_link(
     api_engine,
 ) -> None:
     with Session(api_engine) as db:
-        patient = User(
-            email="link-match-patient@example.com",
-            password_hash="test",
-            role="patient",
-        )
-        other_patient = User(
-            email="link-other-patient@example.com",
-            password_hash="test",
-            role="patient",
-        )
+        _patient, profile = add_patient(db, "link-match-patient@example.com")
+        _, other_profile = add_patient(db, "link-other-patient@example.com")
+        # Verified, so the denials below come from the link checks themselves.
         doctor = User(
             email="link-match-doctor@example.com",
             password_hash="test",
             role="doctor",
+            doctor_verification_status="VERIFIED",
         )
-        db.add_all([patient, other_patient, doctor])
+        db.add(doctor)
         db.flush()
         db.add(
             CareLink(
-                patient_id=patient.id,
+                profile_id=profile.id,
                 member_id=doctor.id,
                 role="parent",
                 visibility="full",
@@ -1663,10 +2075,10 @@ def test_cross_user_access_requires_matching_member_role_and_patient_link(
         )
         db.commit()
         with pytest.raises(HTTPException) as role_denied:
-            _check_access(db, doctor, patient.id, resource="alerts")
+            _check_access(db, doctor, profile.id, resource="alerts")
         assert role_denied.value.status_code == 403
         with pytest.raises(HTTPException) as patient_denied:
-            _check_access(db, doctor, other_patient.id, resource="alerts")
+            _check_access(db, doctor, other_profile.id, resource="alerts")
         assert patient_denied.value.status_code == 403
 
 
@@ -1712,7 +2124,7 @@ def test_link_idor_is_forbidden(client: TestClient, api_engine) -> None:
         db.add(parent)
         db.flush()
         link = CareLink(
-            patient_id=owner.id,
+            profile_id=profile_id_of(db, owner.id),
             member_id=parent.id,
             role="parent",
             visibility="full",
