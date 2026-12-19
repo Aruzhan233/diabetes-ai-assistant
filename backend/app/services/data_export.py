@@ -13,11 +13,11 @@ from app.models.device_token import DeviceToken
 from app.models.glucose_reading import GlucoseReading
 from app.models.invite_code import InviteCode
 from app.models.log_entry import LogEntry
-from app.models.patient_profile import PatientProfile
 from app.models.reminder import Reminder
 from app.models.risk_prediction import RiskPrediction
 from app.models.user import User
-from sqlalchemy import or_, select
+from app.services.patient_profiles import get_profile_for_user
+from sqlalchemy import false, or_, select
 from sqlalchemy.orm import Session
 
 
@@ -33,33 +33,49 @@ def _json_value(value: Any) -> Any:
     return value
 
 
+# Export 1.1: rows owned by a patient carry "patient_id" (kept for clients of
+# export 1.0) and "profile_id". Both hold the PatientProfile id, read from the
+# row's profile_id column.
+_EXPORT_FIELD_SOURCES = {"patient_id": "profile_id"}
+
+
 def _record(record: Any, fields: tuple[str, ...]) -> dict[str, Any]:
-    return {field: _json_value(getattr(record, field)) for field in fields}
+    return {
+        field: _json_value(getattr(record, _EXPORT_FIELD_SOURCES.get(field, field)))
+        for field in fields
+    }
 
 
 def export_user_data(db: Session, user: User) -> dict[str, Any]:
     """Return the authenticated user's data without exposing related users' records."""
     user_id = user.id
+    # Medical records, reminders, links and invites belong to the user's
+    # PatientProfile; a user without a profile owns none of them.
+    profile = get_profile_for_user(db, user_id)
+    profile_id = profile.id if profile is not None else None
+
+    def owns_record(column: Any) -> Any:
+        return false() if profile_id is None else column == profile_id
+
     own_alert_ids = (
         select(Alert.id)
         .join(GlucoseReading, Alert.reading_id == GlucoseReading.id)
-        .where(GlucoseReading.patient_id == user_id)
+        .where(owns_record(GlucoseReading.profile_id))
     )
 
-    profile = db.scalar(select(PatientProfile).where(PatientProfile.user_id == user_id))
     glucose_readings = db.scalars(
-        select(GlucoseReading).where(GlucoseReading.patient_id == user_id)
+        select(GlucoseReading).where(owns_record(GlucoseReading.profile_id))
     ).all()
     log_entries = db.scalars(
-        select(LogEntry).where(LogEntry.patient_id == user_id)
+        select(LogEntry).where(owns_record(LogEntry.profile_id))
     ).all()
     risk_predictions = db.scalars(
-        select(RiskPrediction).where(RiskPrediction.patient_id == user_id)
+        select(RiskPrediction).where(owns_record(RiskPrediction.profile_id))
     ).all()
     alerts = db.scalars(
         select(Alert)
         .join(GlucoseReading, Alert.reading_id == GlucoseReading.id)
-        .where(GlucoseReading.patient_id == user_id)
+        .where(owns_record(GlucoseReading.profile_id))
     ).all()
     alert_deliveries = db.scalars(
         select(AlertDelivery).where(
@@ -69,14 +85,16 @@ def export_user_data(db: Session, user: User) -> dict[str, Any]:
             )
         )
     ).all()
-    reminders = db.scalars(select(Reminder).where(Reminder.user_id == user_id)).all()
+    reminders = db.scalars(
+        select(Reminder).where(owns_record(Reminder.profile_id))
+    ).all()
     care_links = db.scalars(
         select(CareLink).where(
-            or_(CareLink.patient_id == user_id, CareLink.member_id == user_id)
+            or_(owns_record(CareLink.profile_id), CareLink.member_id == user_id)
         )
     ).all()
     invite_codes = db.scalars(
-        select(InviteCode).where(InviteCode.patient_id == user_id)
+        select(InviteCode).where(owns_record(InviteCode.profile_id))
     ).all()
     device_tokens = db.scalars(
         select(DeviceToken).where(DeviceToken.user_id == user_id)
@@ -84,7 +102,7 @@ def export_user_data(db: Session, user: User) -> dict[str, Any]:
     audit_logs = db.scalars(select(AuditLog).where(AuditLog.actor_id == user_id)).all()
 
     return {
-        "export_version": "1.0",
+        "export_version": "1.1",
         "exported_at": datetime.now(UTC).isoformat(),
         "user": {
             "id": str(user.id),
@@ -97,7 +115,9 @@ def export_user_data(db: Session, user: User) -> dict[str, Any]:
             _record(
                 profile,
                 (
+                    "id",
                     "user_id",
+                    "created_by_id",
                     "diabetes_type",
                     "treatment_type",
                     "units",
@@ -118,6 +138,7 @@ def export_user_data(db: Session, user: User) -> dict[str, Any]:
                 (
                     "id",
                     "patient_id",
+                    "profile_id",
                     "client_uuid",
                     "value_mmol",
                     "tag",
@@ -132,7 +153,16 @@ def export_user_data(db: Session, user: User) -> dict[str, Any]:
         "log_entries": [
             _record(
                 row,
-                ("id", "patient_id", "kind", "value", "details", "at", "created_at"),
+                (
+                    "id",
+                    "patient_id",
+                    "profile_id",
+                    "kind",
+                    "value",
+                    "details",
+                    "at",
+                    "created_at",
+                ),
             )
             for row in log_entries
         ],
@@ -142,6 +172,7 @@ def export_user_data(db: Session, user: User) -> dict[str, Any]:
                 (
                     "id",
                     "patient_id",
+                    "profile_id",
                     "night_date",
                     "risk_level",
                     "probability",
@@ -167,10 +198,13 @@ def export_user_data(db: Session, user: User) -> dict[str, Any]:
             for row in alert_deliveries
         ],
         "reminders": [
-            _record(
-                row,
-                ("id", "user_id", "kind", "time", "enabled", "created_at"),
-            )
+            {
+                # "user_id" is kept for clients of export 1.0: the reminder
+                # belongs to this user's own profile.
+                **_record(row, ("id",)),
+                "user_id": str(user_id),
+                **_record(row, ("profile_id", "kind", "time", "enabled", "created_at")),
+            }
             for row in reminders
         ],
         "care_links": [
@@ -179,6 +213,7 @@ def export_user_data(db: Session, user: User) -> dict[str, Any]:
                 (
                     "id",
                     "patient_id",
+                    "profile_id",
                     "member_id",
                     "role",
                     "visibility",

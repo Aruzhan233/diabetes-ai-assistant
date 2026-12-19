@@ -15,8 +15,10 @@ class Reminder(Base):
         default=uuid.uuid4,
     )
 
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("user.id", ondelete="CASCADE"),
+    # The PatientProfile whose treatment the reminder is about. Who gets
+    # notified is decided at send time (owner's devices, linked parents).
+    profile_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("patient_profile.id", ondelete="RESTRICT"),
         nullable=False,
         index=True,
     )

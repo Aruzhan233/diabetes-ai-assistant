@@ -11,6 +11,7 @@ from sqlalchemy import (
     ForeignKey,
     Numeric,
     String,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -27,11 +28,34 @@ class PatientProfile(Base):
             "max_single_dose IS NULL OR max_single_dose > 0",
             name="ck_patient_profile_max_dose_positive",
         ),
+        # One profile per login account; many profiles may have no account.
+        UniqueConstraint("user_id", name="uq_patient_profile_user_id"),
     )
 
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("user.id", ondelete="CASCADE"),
+    # The profile has its own identity so it can exist without a login (a
+    # child's profile) and outlive the account that owns it. Rows that existed
+    # before migration b3e8d5f0c1a7 kept their old user_id as id; never rely
+    # on id == user_id in application code.
+    id: Mapped[uuid.UUID] = mapped_column(
         primary_key=True,
+        default=uuid.uuid4,
+    )
+
+    # The login account that owns this profile, if any. Account deletion sets
+    # it to NULL and keeps the profile (Stage 4); RESTRICT stops a hard delete
+    # of the account from ever removing the profile.
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("user.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+
+    # Who created the profile: the patient themselves, or a parent for a
+    # child without an account. Kept for audit: deleted accounts stay as
+    # anonymised placeholders, and RESTRICT refuses a hard delete.
+    created_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("user.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
     )
 
     diabetes_type: Mapped[str | None] = mapped_column(

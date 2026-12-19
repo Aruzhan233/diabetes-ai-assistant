@@ -14,8 +14,10 @@ class AuditLog(Base):
         default=uuid.uuid4,
     )
 
+    # Authorship is permanent: deleted accounts stay as anonymised placeholders
+    # and RESTRICT refuses a hard delete of any account with audit history.
     actor_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("user.id", ondelete="SET NULL"),
+        ForeignKey("user.id", ondelete="RESTRICT"),
         nullable=True,
         index=True,
     )

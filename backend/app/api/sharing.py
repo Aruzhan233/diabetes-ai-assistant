@@ -1,6 +1,6 @@
 import hashlib
 import secrets
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -9,12 +9,23 @@ from app.core.database import get_db
 from app.models.audit_log import AuditLog
 from app.models.care_link import CareLink
 from app.models.invite_code import InviteCode
-from app.models.patient_profile import PatientProfile
-from app.models.user import User
+from app.models.user import DOCTOR_REJECTED, User
+from app.services.guardianship import (
+    InactiveAccountError,
+    is_lock_failure,
+    lock_active_user,
+    lock_profile,
+    set_lock_timeout,
+    would_lose_last_guardian,
+)
+from app.services.patient_profiles import (
+    get_profile_for_user,
+    profile_age,
+)
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import or_, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
 router = APIRouter()
@@ -37,8 +48,16 @@ class LinkPatch(BaseModel):
 
 
 class LinkRead(BaseModel):
+    """A care link as the API exposes it.
+
+    ``patient_id`` and ``profile_id`` both carry the patient's PatientProfile
+    id (``patient_id`` keeps its name for existing clients). Neither is a user
+    id.
+    """
+
     id: UUID
     patient_id: UUID
+    profile_id: UUID
     member_id: UUID
     role: str
     visibility: str
@@ -47,22 +66,45 @@ class LinkRead(BaseModel):
     created_at: datetime
     revoked_at: datetime | None
 
-    model_config = ConfigDict(from_attributes=True)
-
 
 class InviteCreated(BaseModel):
     code: str
     expires_at: datetime
 
 
-def _age(profile: PatientProfile | None) -> int | None:
-    if not profile or not profile.date_of_birth:
-        return None
+def _link_reads(links: list[CareLink]) -> list[LinkRead]:
+    return [
+        LinkRead(
+            id=link.id,
+            patient_id=link.profile_id,
+            profile_id=link.profile_id,
+            member_id=link.member_id,
+            role=link.role,
+            visibility=link.visibility,
+            status=link.status,
+            legal_representative_consent=link.legal_representative_consent,
+            created_at=link.created_at,
+            revoked_at=link.revoked_at,
+        )
+        for link in links
+    ]
 
-    today = date.today()
-    dob = profile.date_of_birth
 
-    return today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
+def _invite_unavailable() -> HTTPException:
+    return HTTPException(status_code=403, detail="Invitation is invalid or unavailable")
+
+
+def _lock_actor(db: Session, actor: User) -> None:
+    """Share-lock the acting account; refuse if it was deleted meanwhile."""
+    try:
+        lock_active_user(db, actor.id)
+    except InactiveAccountError:
+        db.rollback()
+        raise HTTPException(
+            status_code=401,
+            detail="Not authenticated",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from None
 
 
 def _audit(
@@ -88,13 +130,19 @@ def create_invite(
     actor: Annotated[User, Depends(require_roles("patient"))],
     db: Annotated[Session, Depends(get_db)],
 ) -> InviteCreated:
+    _lock_actor(db, actor)
+    owned = get_profile_for_user(db, actor.id)
+    profile = lock_profile(db, owned.id) if owned is not None else None
+    if profile is None or profile.user_id != actor.id:
+        raise HTTPException(status_code=409, detail="Patient profile not found")
+
     raw = secrets.token_urlsafe(32)
     expires = datetime.now(UTC) + timedelta(hours=24)
 
     db.add(
         InviteCode(
             code=hashlib.sha256(raw.encode()).hexdigest(),
-            patient_id=actor.id,
+            profile_id=profile.id,
             for_role=body.for_role,
             expires_at=expires,
             used=False,
@@ -105,7 +153,7 @@ def create_invite(
         db,
         actor,
         "sharing.invite_created",
-        actor.id,
+        profile.id,
         {"role": body.for_role},
     )
 
@@ -119,12 +167,21 @@ def accept_invite(
     body: InviteAccept,
     actor: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
-) -> CareLink:
+) -> LinkRead:
     digest = hashlib.sha256(body.code.encode()).hexdigest()
     now = datetime.now(UTC)
 
+    # Lock order: account, profile, invite (as in account deletion).
+    _lock_actor(db, actor)
+    profile_id = db.scalar(
+        select(InviteCode.profile_id).where(InviteCode.code == digest)
+    )
+    profile = lock_profile(db, profile_id) if profile_id is not None else None
     invite = db.scalar(
-        select(InviteCode).where(InviteCode.code == digest).with_for_update()
+        select(InviteCode)
+        .where(InviteCode.code == digest)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
 
     if (
@@ -133,6 +190,9 @@ def accept_invite(
         or invite.expires_at <= now
         or actor.role not in {"parent", "doctor"}
         or actor.role != invite.for_role
+        # Pending doctors may link (data stays blocked until verified);
+        # rejected doctors may not form new links at all.
+        or actor.doctor_verification_status == DOCTOR_REJECTED
     ):
         raise HTTPException(
             status_code=403,
@@ -145,8 +205,11 @@ def accept_invite(
             detail="Consent applies only to parent links",
         )
 
-    profile = db.get(PatientProfile, invite.patient_id)
-    age = _age(profile)
+    # A profile without an owner (its patient deleted their account) takes no
+    # new links through old invitations.
+    if profile is None or profile.user_id is None:
+        raise _invite_unavailable()
+    age = profile_age(profile)
 
     if (
         invite.for_role == "parent"
@@ -161,7 +224,7 @@ def accept_invite(
     existing = db.scalar(
         select(CareLink)
         .where(
-            CareLink.patient_id == invite.patient_id,
+            CareLink.profile_id == profile.id,
             CareLink.member_id == actor.id,
         )
         .with_for_update()
@@ -202,7 +265,7 @@ def accept_invite(
 
     else:
         link = CareLink(
-            patient_id=invite.patient_id,
+            profile_id=profile.id,
             member_id=actor.id,
             role=invite.for_role,
             visibility="full",
@@ -217,7 +280,7 @@ def accept_invite(
         db,
         actor,
         audit_action,
-        invite.patient_id,
+        profile.id,
         {"role": invite.for_role},
     )
 
@@ -232,24 +295,22 @@ def accept_invite(
             detail="Invitation is invalid or unavailable",
         ) from None
 
-    return link
+    return _link_reads([link])[0]
 
 
 @router.get("/links", response_model=list[LinkRead])
 def list_links(
     actor: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
-) -> list[CareLink]:
-    return db.scalars(
-        select(CareLink)
-        .where(
-            or_(
-                CareLink.patient_id == actor.id,
-                CareLink.member_id == actor.id,
-            )
-        )
-        .order_by(CareLink.created_at.desc())
+) -> list[LinkRead]:
+    conditions = [CareLink.member_id == actor.id]
+    own_profile = get_profile_for_user(db, actor.id)
+    if own_profile is not None:
+        conditions.append(CareLink.profile_id == own_profile.id)
+    links = db.scalars(
+        select(CareLink).where(or_(*conditions)).order_by(CareLink.created_at.desc())
     ).all()
+    return _link_reads(list(links))
 
 
 @router.patch("/links/{link_id}", response_model=LinkRead)
@@ -258,10 +319,16 @@ def update_link(
     body: LinkPatch,
     actor: Annotated[User, Depends(require_roles("patient"))],
     db: Annotated[Session, Depends(get_db)],
-) -> CareLink:
+) -> LinkRead:
     link = db.get(CareLink, link_id)
+    profile = get_profile_for_user(db, actor.id)
 
-    if link is None or link.patient_id != actor.id or link.status != "active":
+    if (
+        link is None
+        or profile is None
+        or link.profile_id != profile.id
+        or link.status != "active"
+    ):
         raise HTTPException(
             status_code=403,
             detail="Access denied",
@@ -274,7 +341,7 @@ def update_link(
         db,
         actor,
         "sharing.visibility_changed",
-        actor.id,
+        profile.id,
         {
             "previous": previous_visibility,
             "current": body.visibility,
@@ -284,7 +351,7 @@ def update_link(
     db.commit()
     db.refresh(link)
 
-    return link
+    return _link_reads([link])[0]
 
 
 @router.delete("/links/{link_id}", status_code=204)
@@ -293,30 +360,58 @@ def revoke_link(
     actor: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> None:
-    link = db.get(CareLink, link_id)
+    denied = HTTPException(status_code=403, detail="Access denied")
+    profile_id = db.scalar(select(CareLink.profile_id).where(CareLink.id == link_id))
+    if profile_id is None:
+        raise denied
 
-    if link is None or actor.id not in {
-        link.patient_id,
-        link.member_id,
-    }:
-        raise HTTPException(
-            status_code=403,
-            detail="Access denied",
+    try:
+        # Lock the profile before reading its links, so two guardians leaving
+        # at once cannot both pass the last-guardian check.
+        set_lock_timeout(db)
+        profile = lock_profile(db, profile_id)
+        link = db.scalar(
+            select(CareLink)
+            .where(CareLink.id == link_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
+        is_patient_owner = profile is not None and profile.user_id == actor.id
+        if link is None or not (is_patient_owner or link.member_id == actor.id):
+            raise denied
+        if link.status != "active":
+            return
 
-    if link.status == "active":
+        if would_lose_last_guardian(db, profile, link):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": "The last guardian of a patient profile without "
+                    "an account cannot leave until another guardian is linked",
+                    "profile_ids": [str(profile.id)],
+                },
+            )
+
         link.status = "revoked"
         link.revoked_at = datetime.now(UTC)
-
         _audit(
             db,
             actor,
             "sharing.revoked",
-            link.patient_id,
+            link.profile_id,
             {"role": link.role},
         )
-
         db.commit()
+    except DBAPIError as exc:
+        db.rollback()
+        if is_lock_failure(exc):
+            raise HTTPException(
+                status_code=503, detail="Please retry the request"
+            ) from None
+        raise
+    except HTTPException:
+        db.rollback()
+        raise
 
 
 @router.get("/me/access-history")
@@ -325,12 +420,18 @@ def access_history(
     actor: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> list[dict]:
+    # Patient-targeted audit rows name the profile id; older rows may name the
+    # patient's user id, so both are matched.
+    targets = {actor.id}
+    own_profile = get_profile_for_user(db, actor.id)
+    if own_profile is not None:
+        targets.add(own_profile.id)
     entries = db.scalars(
         select(AuditLog)
         .where(
             or_(
                 AuditLog.actor_id == actor.id,
-                AuditLog.target_id == actor.id,
+                AuditLog.target_id.in_(targets),
             ),
             AuditLog.action.like("medical.%") | AuditLog.action.like("sharing.%"),
         )

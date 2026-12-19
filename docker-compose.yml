@@ -9,7 +9,9 @@ services:
       POSTGRES_USER: diabetes_user
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     ports:
-      - "5432:5432"
+      # Host port is configurable so the container can coexist with a native
+      # PostgreSQL install on 5432 (set POSTGRES_HOST_PORT=5433 in .env).
+      - "${POSTGRES_HOST_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -30,6 +32,7 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-diabetes_db}
       DATABASE_HOST: db
       DATABASE_PORT: 5432
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY}
     ports:
       - "8000:8000"
     depends_on:

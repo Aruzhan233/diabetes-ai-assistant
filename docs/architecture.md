@@ -71,10 +71,32 @@ Bedtime risk flow: when the patient logs a bedtime reading (or at the bedtime se
 
 *Figure 4 – Data model (draft)*
 
+- **Patient profile:** Medical data belongs to patient_profile, not to the login account. The profile has its own id. user_id links it to the account that owns it and may be empty: a child under 11 has a profile without an account, created and managed by a parent. Age 11 is a product milestone for when a child may hold their own account, not a confirmed legal age of consent; the legal-consent rule is kept configurable and is subject to separate legal review in Kazakhstan.
+- **Moving to an own account (ages 11–17):** a parent starts the move with an invitation or claim code and the patient confirms it. A patient who already has an account confirms the invitation; a patient without one registers and then claims the existing profile. The profile id never changes, and registration never creates a second profile for the same patient.
+- **Who entered the data:** a parent with an active full-access care link and the required consent may create and manage health log entries for the child. Readings, log entries and reminders record created_by_id, so entries made by the patient can be told apart from entries made by a parent.
+- **Deleting an account:** the user must re-enter their current password. The user row is not deleted: it becomes an anonymised placeholder (email replaced, password removed, deleted_at set), so audit authorship, care-link history and alert-delivery history keep a valid reference. The profile and the whole medical history are kept and profile.user_id is set to NULL. Device tokens are deleted; unused invitations are expired, and their rows are kept. Revoked care links keep their rows. The operation is written to audit_log as new rows (account.deleted, sharing.revoked, profile.detached); existing audit rows are never changed. AI coach history, once that module stores it, is removed with the account.
+  - *Adult patient:* every care link is revoked, so parents and doctors lose access on their next request and the profile receives no alerts until it is claimed (Stage 6).
+  - *Minor patient* (under 18, or no date of birth recorded): parents with an active link and legal consent keep access and alerts; the profile becomes guardian-managed. Other parent links and all doctor links are revoked.
+  - *Parent or doctor:* only their own links are revoked; children's profiles, records and other members' links are untouched.
+  - *Refusals (HTTP 409, nothing changes):* deleting the last guardian of a profile without an account, also when they try to revoke that link; deleting the last active administrator. Concurrent requests are serialised by locking the affected profile rows, so two parents cannot both leave at once.
 - **Consent:** A parent or doctor is linked to a patient through care_link. Every request for patient data checks that an active link exists; revoking sets status = revoked, so access stops on the next request (NFR-04, E2E-4).
 - **Readings:** Values are stored in mmol/L and converted to mg/dL only for display. client_uuid prevents double counting when the offline queue resends a reading.
 - **Explainability:** risk_prediction stores the result, top factors and model version, so any warning can be explained and traced to the model that produced it (FR-15).
 - **Audit:** audit_log is append-only: records are added and never changed (NFR-05).
+
+*Table 2a – PatientProfile refactoring status*
+
+| Stage | Change | Status |
+| --- | --- | --- |
+| 1 | patient_profile gets its own id; user_id becomes nullable and unique; created_by_id added (migration b3e8d5f0c1a7). Existing profiles keep their identifier: their new id equals their old user_id. Application code never assumes that the two are equal | Done (applied to dev database) |
+| 2 | Access checks, sharing, export and registration work with profile ids. One module (app/services/patient_profiles.py) translates a profile to the value still stored in patient_id columns | Done (code only, no migration) |
+| 3 | glucose_reading, log_entry, risk_prediction, reminder, care_link and invite_code reference patient_profile.id through profile_id (migration c5f1a9e2d7b3). care_link.member_id stays a user id. created_by_id on entries moves to Stage 5 | Done (applied to dev database) |
+| 4 | Account deletion keeps the profile and medical history (rules above). The user row becomes an anonymised placeholder; foreign keys to user and to patient_profile change to ON DELETE RESTRICT, so no hard delete can remove history (migration d9e4b7a2c6f8) | Done (applied to dev database) |
+| 5–6 | Parent-created child profiles; invitation or claim code to move to an own account | Planned |
+
+With migration c5f1a9e2d7b3, medical records, reminders, care links and invites reference the profile through profile_id. With migration d9e4b7a2c6f8, account deletion keeps the profile and records, and the database refuses (RESTRICT) any hard delete of an account or profile that still has history. API paths such as /patients/{patient_id} stay unchanged for backward compatibility and take a profile id.
+
+Alert routing is defined in one function, alert_recipients() in app/services/alert_routing.py. Recipients are the profile's owner (if the account is active) and parents with an active link that meets the consent rule. Deleted accounts, revoked links and doctors (FR-12) are never recipients. The future alert dispatcher must take its recipients only from this function, at send time.
 
 ## 6. Key scenario: critical low reading at bedtime
 ![Figure 5 – Sequence diagram for a critical low reading](images/architecture/figure-5-sequence-critical-low.png)
@@ -130,4 +152,6 @@ Table 3 traces each functional requirement through the diagrams to its test. Tab
 ## 8. Open points for pre-defense 2
 
 - **To decide:** where to keep the guideline index for RAG (pgvector in PostgreSQL or a file index); which library runs scheduled jobs.
+- **Future requirement – permanent erasure of medical history:** not implemented. Account deletion keeps the profile and the history, so a request to erase health data completely cannot yet be fulfilled. Before it is built, it needs a legal review of Kazakhstan's personal-data and medical-record retention rules: which records must be kept and for how long, and who may authorise erasure. It also needs an admin-only, audited process that keeps the audit trail of the erasure itself.
+- **Out of scope for the MVP:** glucometer and CGM synchronisation (future development; manual glucose entry stays in scope). The AI coach remains in the MVP.
 - **To add:** a deployment diagram (Docker Compose services) after the first deployment; the component diagram is updated as modules are implemented.

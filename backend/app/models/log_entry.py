@@ -20,8 +20,10 @@ class LogEntry(Base):
         default=uuid.uuid4,
     )
 
-    patient_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("user.id", ondelete="CASCADE"),
+    # The PatientProfile this row belongs to (not a user id). RESTRICT: medical
+    # history is never removed by deleting a profile (Stage 4).
+    profile_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("patient_profile.id", ondelete="RESTRICT"),
         nullable=False,
         index=True,
     )
