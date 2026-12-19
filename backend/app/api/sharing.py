@@ -15,6 +15,7 @@ from app.services.guardianship import (
     is_lock_failure,
     lock_active_user,
     lock_profile,
+    minor_owner_would_lose_last_guardian,
     set_lock_timeout,
     would_lose_last_guardian,
 )
@@ -388,6 +389,18 @@ def revoke_link(
                 detail={
                     "message": "The last guardian of a patient profile without "
                     "an account cannot leave until another guardian is linked",
+                    "profile_ids": [str(profile.id)],
+                },
+            )
+        # D8: a minor patient may not remove their last guardian; they may
+        # switch that link to alerts_only instead. The guardian themselves may
+        # still leave, as they may delete their account (Stage 4).
+        if is_patient_owner and minor_owner_would_lose_last_guardian(db, profile, link):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": "A patient under 18 cannot remove their last "
+                    "guardian; the link can be changed to alerts only instead",
                     "profile_ids": [str(profile.id)],
                 },
             )

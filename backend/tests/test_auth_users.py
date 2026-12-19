@@ -691,9 +691,11 @@ def test_user_data_export_is_scoped_and_redacts_secrets(
     assert exported["patient_profile"]["user_id"] == exported["user"]["id"]
     assert exported["patient_profile"]["created_by_id"] == exported["user"]["id"]
     assert exported["patient_profile"]["id"] != exported["user"]["id"]
-    # Export 1.1: patient_id (kept for 1.0 clients) and profile_id both hold the
-    # PatientProfile id; reminders keep user_id for 1.0 clients.
-    assert exported["export_version"] == "1.1"
+    # Export 1.2 keeps the 1.1 rules: patient_id (kept for 1.0 clients) and
+    # profile_id both hold the PatientProfile id; reminders keep user_id for 1.0
+    # clients. 1.2 adds patient_profile.display_name.
+    assert exported["export_version"] == "1.2"
+    assert exported["patient_profile"]["display_name"] is None
     assert exported["patient_profile"]["id"] == expected_profile_id
     for section in ("glucose_readings", "log_entries", "risk_predictions"):
         for row in exported[section]:

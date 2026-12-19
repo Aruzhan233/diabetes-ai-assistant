@@ -9,7 +9,8 @@ from app.models.audit_log import AuditLog
 from app.models.care_link import CareLink
 from app.models.patient_profile import PatientProfile
 from app.models.user import DOCTOR_VERIFIED, User
-from app.services.patient_profiles import get_profile, profile_age
+from app.services.guardianship import parent_consent_required
+from app.services.patient_profiles import get_profile
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError
@@ -17,8 +18,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 bearer_scheme = HTTPBearer(auto_error=False)
-MedicalResource = Literal["alerts", "glucose", "logs", "risk"]
-MEDICAL_RESOURCES = frozenset({"alerts", "glucose", "logs", "risk"})
+# "profile" is the patient profile itself (diabetes type, treatment, date of
+# birth, thresholds, quiet hours). Like every resource except "alerts", it is
+# full-history data: an alerts_only link never reaches it.
+MedicalResource = Literal["alerts", "glucose", "logs", "risk", "profile"]
+MEDICAL_RESOURCES = frozenset({"alerts", "glucose", "logs", "risk", "profile"})
 
 
 def get_current_user(
@@ -154,11 +158,12 @@ def _check_access(
     )
     if link is None or actor.role != link.role:
         raise denied
-    if link.role == "parent":
-        age = profile_age(profile)
-        consent_required = ownerless or age is None or age < 18
-        if consent_required and not link.legal_representative_consent:
-            raise denied
+    if (
+        link.role == "parent"
+        and parent_consent_required(profile)
+        and not link.legal_representative_consent
+    ):
+        raise denied
     if link.visibility == "alerts_only" and resource != "alerts":
         raise denied
     db.add(

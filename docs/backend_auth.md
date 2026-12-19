@@ -88,9 +88,11 @@ side of a care link is the profile; `care_link.member_id` is still the parent's
 or doctor's user id. Account deletion keeps the profile and these rows (see
 below).
 
-## Data export format (version 1.1)
+## Data export format (version 1.2)
 
-`GET /api/v1/users/me/export` returns `"export_version": "1.1"`.
+`GET /api/v1/users/me/export` returns `"export_version": "1.2"`. Version 1.2
+adds `patient_profile.display_name`; everything else is as in version 1.1.
+Claim codes and their hashes are never exported.
 
 - Rows that belong to a patient (glucose readings, log entries, risk
   predictions, care links) carry both `patient_id` and `profile_id`. **Both
@@ -146,8 +148,9 @@ expires. Device tokens are deleted, so no notification can reach it.
 **Care links by role.**
 
 - *Adult patient:* all links are revoked; parents and doctors lose access on
-  their next request. The profile has no owner and no guardian until it is
-  claimed (Stage 6). The frontend should warn about this before confirming.
+  their next request. The profile has no owner and no guardian, and it
+  cannot be claimed, because nobody can issue a claim code for it. The
+  frontend should warn about this before confirming.
 - *Minor patient* (under 18, or no date of birth recorded): parent links with
   legal consent stay active and the profile becomes **guardian-managed**. Those
   parents keep data access (according to their visibility) and alerts. Parent
@@ -187,3 +190,213 @@ six profile-owned tables) are `ON DELETE RESTRICT`. A manual hard delete of an
 account or profile with history fails instead of removing data. The
 append-only trigger on `audit_log` is unchanged. Downgrading the migration is
 refused while any deleted account exists.
+
+## Child profiles and parent management (Stage 5, migration `e7a3c9d2b5f1`)
+
+A parent can create and manage profiles for children who have no account of
+their own. A child profile is a normal PatientProfile with `user_id` NULL and
+`created_by_id` set to the creating parent. It has its own id, and its medical
+history belongs to that id, never to the parent's user id. No child account is
+created here; the child moves to their own account by claiming the profile
+(Stage 6, below).
+
+The migration adds one column, `patient_profile.display_name` (optional, at
+most 50 characters, never blank: `ck_patient_profile_display_name_not_blank`).
+It is a label so that a parent with several children can tell them apart. It
+is personal data and is never written to the audit log. Downgrading is refused
+while any profile has a display name.
+
+**Endpoints** (all require the `parent` role, checked against the database;
+patients, doctors and admins get 403 `Insufficient permissions`):
+
+| Method and path | Who may call it | Result |
+| --- | --- | --- |
+| `POST /api/v1/children` | Any active parent | 201. Creates the profile and the creator's care link (role parent, visibility full, active, with consent). Body: `display_name`, `diabetes_type`, `treatment_type`, `units`, `language`, `thresholds`, `quiet_hours`, `date_of_birth`, and `legal_representative_consent`, which must be `true` |
+| `GET /api/v1/children` | Any parent | Every profile reached through the caller's active parent links: profiles they created, children with their own account who invited them, and guardian-managed profiles. Each entry has `profile_id`, `display_name`, `has_own_account` and the caller's `relationship`. No medical fields, so no `medical.read` rows |
+| `GET /api/v1/children/{patient_id}` | A parent with an active link, consent when required, and `full` visibility | 200 with the profile fields and the relationship. Written to the audit log as `medical.read` with `resource: profile` |
+| `PATCH /api/v1/children/{patient_id}` | The primary parent only, while the profile has no account | 200. Partial update of the body fields above (without consent). Written to the audit log as `profile.updated` with the changed field names, never their values |
+
+`relationship` has `link_id`, `visibility`, `legal_representative_consent`,
+`is_primary` and `access`. `access` is `full`, `alerts_only`, or
+`consent_required` (the link needs legal-representative consent before it
+gives any access). The display name is left out while `access` is
+`consent_required`.
+
+**Validation.** Unknown fields are rejected, so the client can never set a
+profile id, user id, role, `created_by_id` or the doctor-set fields
+`carb_ratio` and `max_single_dose` (422). The date of birth is optional. A
+date in the future, or one showing an age of 18 or older, is refused (422):
+adults register their own account. Ages 11 to 17 are accepted, because 11 is a
+product milestone, not a legal rule. `units` and `language` cannot be null;
+`display_name: null` clears the name.
+
+**Primary parent.** The primary parent is derived, not stored. A parent is
+primary for a profile when all of these hold:
+
+- the profile has no owner account;
+- `created_by_id` is that parent;
+- their account is active;
+- their care link to the profile is active, with consent.
+
+Only the primary parent edits the profile, and only with `full` visibility.
+Any other linked parent can read it (according to their visibility) but never
+edit it. If the creator's account is deleted or their link revoked, the profile
+has no primary parent; the role never passes to another parent. A profile that
+became guardian-managed in Stage 4 has no primary parent, because its creator
+was the patient. Once a child has their own account, they edit their profile
+through `/api/v1/users/me/profile`.
+
+**Isolation.** The profile is named only by the URL, and every request
+re-checks the caller's link to that profile id. The server keeps no "selected
+child" state: switching between children is the client sending a different
+`patient_id`. An unknown id, a user id, another family's child and a profile
+without a link all return the same 403 `Access denied` and write no audit row.
+
+**Unchanged Stage 4 rules.** A parent-created child is a profile without an
+account, so:
+
+- doctors are refused even with a link;
+- invitations to it are refused (no second-parent or doctor invitations in
+  Stage 5);
+- the creator, as its only guardian, cannot delete their account or revoke
+  their link (409) until another guardian is linked;
+- `alert_recipients()` includes the consented parents.
+
+**Concurrency.** Creating a child share-locks the parent's account row
+(`FOR SHARE`). A concurrent deletion of that account is therefore either
+completed first (creation then returns 401 and creates nothing) or waits for
+the creation to finish. Editing locks the account row, then the profile row, in
+the same order as Stage 4. A lock wait over 5 seconds returns 503, and nothing
+is changed.
+
+## Patient account claiming (Stage 6, migration `f2b8d4e6a1c3`)
+
+A child whose profile a parent created can register their own patient account
+and **claim** that profile. The new account becomes the owner of the existing
+PatientProfile. The profile id, `created_by_id`, the display name and every
+medical record stay unchanged, and no second profile is created. Claiming is
+available only through a new registration: an existing account (patient,
+parent or doctor) cannot claim a profile, profiles and medical histories are
+never merged, and no account changes its role.
+
+**Workflow.**
+
+1. A parent who may issue (see below) calls
+   `POST /api/v1/children/{patient_id}/claim-code` and receives a one-time
+   code with its expiry time (201). The plaintext code appears only in this
+   response.
+2. The parent hands the code to the child in person, for example as copied
+   text, a link or a QR code. The server sends nothing.
+3. The child calls `POST /api/v1/auth/register-with-claim` with `email`,
+   `password`, `code` and `language`, and receives the normal token response
+   (201). The code alone identifies the profile; a request that includes
+   `profile_id`, `user_id`, `role`, `created_by_id` or any other unknown field
+   is rejected (422).
+
+`DELETE /api/v1/children/{patient_id}/claim-code` revokes the active code
+(204, idempotent).
+
+**Claim codes** (`profile_claim_code` table).
+
+- 32 random bytes from Python's `secrets` module (256 bits), URL-safe text.
+- Only the SHA-256 hash is stored (`code_hash`, unique). The code never
+  appears in later responses, exports or the audit log.
+- Valid for `CLAIM_CODE_TTL_HOURS` hours (default 24), single use.
+- At most one active (unused and unrevoked) code per profile, enforced by the
+  partial unique index `uq_profile_claim_code_one_active`. Issuing a new code
+  revokes the previous one.
+- `used_at` and `used_by_id` are set together (`ck_profile_claim_code_used_pair`);
+  a code is never both used and revoked
+  (`ck_profile_claim_code_not_used_and_revoked`). References to the profile and
+  to accounts are `ON DELETE RESTRICT`, as since Stage 4.
+- Downgrading the migration is refused while any code has been used, because
+  those rows record who claimed which profile. Unused codes are dropped with
+  the table.
+
+**Who may issue and revoke.** Always an active parent account with an active,
+consented link with `full` visibility to a profile that has no account, and
+one of:
+
+- the profile's **primary parent** (Stage 5 rule); or
+- for a guardian-managed profile without a primary parent (for example after
+  a minor deleted their account, or after the creator's account was deleted),
+  one of its guardians.
+
+Parents with `alerts_only` visibility, non-primary parents of a profile that
+has a primary parent, and patients, doctors and admins are refused (403). An
+adult's detached profile has no guardian, so nobody can issue a code for it:
+it cannot be claimed.
+
+**Age rule (temporary product rule).** Issuing and redeeming both require a
+recorded date of birth and an age of at least `CLAIM_MIN_AGE` (default 11).
+There is no maximum age. Issuing with a missing date of birth or below the
+minimum age returns 409. **The minimum age is a configurable product rule, not
+a legal threshold:** the age and parental-consent rules still need
+confirmation by the supervisor and legal review in Kazakhstan.
+
+**Redemption.** In one transaction, under locks, the server re-checks that the
+code is unused, unrevoked and unexpired, that the profile still has no
+account, that the issuer still qualifies (active account, active consented
+full-visibility link, primary parent or guardian as above) and that the age
+rule still holds. It then creates the patient account, attaches it to the
+profile with a conditional update (`user_id IS NULL`), marks the code used and
+commits once. Every unusable case returns the same
+403 `Claim code is invalid or unavailable`: unknown, expired, used, revoked or
+replaced code, profile already owned, issuer no longer qualifying, age no
+longer passing. A code therefore stops working if the issuer's account is
+deleted or their link is revoked, loses consent or is set to `alerts_only`. A
+duplicate email returns 409 as for `/register`; it is checked only after the
+code is valid, and a failed request never consumes the code.
+
+**After a claim.**
+
+- Parent links are unchanged: role, visibility, consent and status. Alerts go
+  to the patient and to the eligible parents (`alert_recipients()`).
+- The parent is no longer primary, because the profile now has an owner: they
+  can read the profile according to their link but not edit it. The patient
+  edits it through `/api/v1/users/me/profile`.
+- `created_by_id` keeps naming the creating parent. It records history, not
+  ownership or rights.
+- The patient manages sharing with the existing endpoints (`/links`,
+  `/invites`), subject to the rule below; for example, they can now invite a
+  doctor.
+- Account deletion follows Stage 4. If a claimed minor deletes their account,
+  the profile becomes guardian-managed again, and the creating parent, if
+  their consented link is still active, is its primary parent again.
+
+**A minor cannot remove their last guardian (product safety policy).** While
+the owner of a profile is a minor (under 18, or no date of birth recorded),
+`DELETE /api/v1/links/{id}` by that patient returns 409 if the link is their
+last guardian link (an active, consented parent link of an active parent
+account). The patient can switch it to `alerts_only` instead, and can revoke
+other links while another guardian remains. Adults are not affected, and the
+guardian may still leave themselves, as they may delete their account. This
+applies to every minor patient account, claimed or registered normally. It is
+a product safety policy pending supervisor, medical and legal review.
+
+**Audit.**
+
+| Action | Actor | Target | Details |
+| --- | --- | --- | --- |
+| `profile.claim_code_issued` | Issuing parent | Profile id | `claim_code_id`, `expires_at` |
+| `profile.claim_code_revoked` | Revoking parent | Profile id | `claim_code_id`, `reason` (`replaced` or `revoked_by_issuer`) |
+| `profile.claimed` | The new patient account | Profile id | `issued_by` (issuer's account id), `claim_code_id` |
+
+No code, code hash or password is ever written to the audit log. Existing
+audit rows are never changed. Earlier reads of the profile by parents are
+keyed by the profile id, so after a claim they appear in the patient's
+`/me/access-history`.
+
+**Concurrency.** Redemption locks the issuer's account (shared), then the
+profile, then the code row: the same order as every operation since Stage 4.
+Two simultaneous claims of one code are serialised on the profile lock and
+exactly one succeeds. A claim racing the issuer's account deletion or link
+revocation either completes first or sees the change and returns 403. Issuing
+and revoking lock the parent's account, then the profile, then the profile's
+active codes. A lock wait over 5 seconds returns 503, and nothing is changed.
+
+**Known limitation: no rate limiting.** There is no rate limiting on
+`register-with-claim` (or on login). Guessing a 256-bit code is not feasible,
+but repeated requests are not throttled. A future limit belongs in front of
+the public authentication routes (`/api/v1/auth/*`), for example in a reverse
+proxy or an application middleware.

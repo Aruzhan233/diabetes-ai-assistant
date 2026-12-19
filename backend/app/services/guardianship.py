@@ -58,6 +58,16 @@ def is_minor(profile: PatientProfile, today: date | None = None) -> bool:
     return age is None or age < 18
 
 
+def parent_consent_required(profile: PatientProfile, today: date | None = None) -> bool:
+    """Whether a parent link to ``profile`` needs legal-representative consent.
+
+    Required for a minor (under 18 or date of birth unknown) and always for a
+    profile without an owner account. The single rule used by data access,
+    alert routing and the parent's child list.
+    """
+    return profile.user_id is None or is_minor(profile, today)
+
+
 def set_lock_timeout(db: Session) -> None:
     """Bound lock waits for the rest of the current transaction."""
     db.execute(text(f"SET LOCAL lock_timeout = {int(LOCK_TIMEOUT_MS)}"))
@@ -148,6 +158,23 @@ def other_guardian_count(db: Session, profile_id: UUID, leaving_member: UUID) ->
             User.deleted_at.is_(None),
         )
     )
+
+
+def minor_owner_would_lose_last_guardian(
+    db: Session, profile: PatientProfile, link: CareLink
+) -> bool:
+    """True if the minor owner of ``profile`` (locked) revoking ``link`` removes
+    their last guardian (Stage 6, decision D8).
+
+    Product safety policy pending supervisor, medical and legal review: while
+    the owner is a minor (under 18 or date of birth unknown) they may switch
+    their last guardian to ``alerts_only`` but not revoke the link. Applies to
+    every minor patient account, claimed or registered normally.
+    """
+    if profile.user_id is None or not is_minor(profile):
+        return False
+    guardians = guardian_links(db, profile.id)
+    return [guardian.id for guardian in guardians] == [link.id]
 
 
 def would_lose_last_guardian(
