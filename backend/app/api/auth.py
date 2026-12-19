@@ -2,6 +2,7 @@ from typing import Annotated
 
 from app.core.database import get_db
 from app.schemas.auth import (
+    ClaimRegisterRequest,
     InvitationRegisterRequest,
     LoginRequest,
     RegisterRequest,
@@ -18,7 +19,10 @@ from app.services.auth import (
     register_user,
     register_user_with_invitation,
 )
+from app.services.guardianship import is_lock_failure
+from app.services.profile_claims import InvalidClaimError, register_user_with_claim
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 router = APIRouter()
@@ -74,6 +78,43 @@ def invitation_registration(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Consent applies only to parent links",
         ) from None
+
+    return TokenResponse(
+        access_token=issue_access_token(user),
+        user=user,
+    )
+
+
+@router.post(
+    "/register-with-claim",
+    response_model=TokenResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def claim_registration(
+    request: ClaimRegisterRequest,
+    db: Annotated[Session, Depends(get_db)],
+) -> TokenResponse:
+    """Register a patient account that claims an existing child profile with a
+    one-time claim code (Stage 6). No new profile is created."""
+    try:
+        user = register_user_with_claim(db, request)
+    except DuplicateEmailError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email already exists",
+        ) from None
+    except InvalidClaimError:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Claim code is invalid or unavailable",
+        ) from None
+    except DBAPIError as exc:
+        if is_lock_failure(exc):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Please retry the request",
+            ) from None
+        raise
 
     return TokenResponse(
         access_token=issue_access_token(user),

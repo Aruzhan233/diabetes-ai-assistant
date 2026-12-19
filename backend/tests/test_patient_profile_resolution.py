@@ -251,7 +251,11 @@ def test_parent_with_multiple_children_and_revocation(
         second.profile_id,
     }
 
-    # The first child revokes the parent; the second link is unaffected.
+    # The first child revokes the parent; the second link is unaffected. A
+    # minor may not remove their last guardian (Stage 6, D8), so another
+    # consented parent is linked first.
+    _, other_parent_token = make_member(api_engine, "parent")
+    accept(client, other_parent_token, first.invite(client, "parent"), True)
     revoke = client.delete(
         f"/api/v1/links/{first_link['id']}", headers=auth(first.token)
     )

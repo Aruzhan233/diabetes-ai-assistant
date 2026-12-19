@@ -30,6 +30,10 @@ class PatientProfile(Base):
         ),
         # One profile per login account; many profiles may have no account.
         UniqueConstraint("user_id", name="uq_patient_profile_user_id"),
+        CheckConstraint(
+            "display_name IS NULL OR length(btrim(display_name)) > 0",
+            name="ck_patient_profile_display_name_not_blank",
+        ),
     )
 
     # The profile has its own identity so it can exist without a login (a
@@ -56,6 +60,14 @@ class PatientProfile(Base):
         ForeignKey("user.id", ondelete="RESTRICT"),
         nullable=True,
         index=True,
+    )
+
+    # Optional label a parent gives a child's profile so linked parents can
+    # tell several children apart (Stage 5, decision D2). Personal data: never
+    # written to the audit log.
+    display_name: Mapped[str | None] = mapped_column(
+        String(50),
+        nullable=True,
     )
 
     diabetes_type: Mapped[str | None] = mapped_column(

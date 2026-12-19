@@ -465,6 +465,7 @@ def test_registered_metadata_contains_all_required_tables():
         "reminder",
         "risk_prediction",
         "audit_log",
+        "profile_claim_code",
     }
 
 

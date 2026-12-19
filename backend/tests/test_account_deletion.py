@@ -743,10 +743,27 @@ def test_last_guardian_cannot_revoke_their_link_on_an_ownerless_profile(
     assert link_status(api_engine, first_link) == "active"
 
 
-def test_patient_owner_still_revokes_parent_links_freely(
+def test_minor_owner_cannot_revoke_their_last_guardian(
     client: TestClient, api_engine
 ) -> None:
+    # Stage 6 (D8) replaces the earlier rule that let a minor owner revoke any
+    # parent link: the last consented guardian of a minor stays linked.
     patient_id, profile_id = add_patient(api_engine, MINOR_DOB)
+    parent = add_user(api_engine, "parent")
+    link_id = add_link(api_engine, profile_id, parent, consent=True)
+
+    response = client.delete(
+        f"/api/v1/links/{link_id}", headers=auth(token(api_engine, patient_id))
+    )
+
+    assert response.status_code == 409
+    assert link_status(api_engine, link_id) == "active"
+
+
+def test_adult_patient_owner_still_revokes_parent_links_freely(
+    client: TestClient, api_engine
+) -> None:
+    patient_id, profile_id = add_patient(api_engine, ADULT_DOB)
     parent = add_user(api_engine, "parent")
     link_id = add_link(api_engine, profile_id, parent, consent=True)
 

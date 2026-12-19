@@ -20,7 +20,7 @@ events in their reports instead.
 from app.models.care_link import CareLink
 from app.models.patient_profile import PatientProfile
 from app.models.user import User
-from app.services.guardianship import is_minor
+from app.services.guardianship import parent_consent_required
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -34,7 +34,7 @@ def alert_recipients(db: Session, profile: PatientProfile) -> list[User]:
         if owner is not None and owner.deleted_at is None and owner.role == "patient":
             recipients.append(owner)
 
-    consent_required = profile.user_id is None or is_minor(profile)
+    consent_required = parent_consent_required(profile)
     rows = db.execute(
         select(CareLink, User)
         .join(User, User.id == CareLink.member_id)

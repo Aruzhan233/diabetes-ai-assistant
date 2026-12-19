@@ -35,7 +35,8 @@ def _json_value(value: Any) -> Any:
 
 # Export 1.1: rows owned by a patient carry "patient_id" (kept for clients of
 # export 1.0) and "profile_id". Both hold the PatientProfile id, read from the
-# row's profile_id column.
+# row's profile_id column. Export 1.2 adds patient_profile.display_name
+# (Stage 6). Claim codes and their hashes are never exported.
 _EXPORT_FIELD_SOURCES = {"patient_id": "profile_id"}
 
 
@@ -102,7 +103,7 @@ def export_user_data(db: Session, user: User) -> dict[str, Any]:
     audit_logs = db.scalars(select(AuditLog).where(AuditLog.actor_id == user_id)).all()
 
     return {
-        "export_version": "1.1",
+        "export_version": "1.2",
         "exported_at": datetime.now(UTC).isoformat(),
         "user": {
             "id": str(user.id),
@@ -118,6 +119,7 @@ def export_user_data(db: Session, user: User) -> dict[str, Any]:
                     "id",
                     "user_id",
                     "created_by_id",
+                    "display_name",
                     "diabetes_type",
                     "treatment_type",
                     "units",
