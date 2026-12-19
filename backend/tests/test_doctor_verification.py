@@ -520,12 +520,18 @@ def test_admin_bootstrap_is_guarded_and_audited(client: TestClient, api_engine) 
             bootstrap_admin(db, "second@example.org", ADMIN_PASSWORD)
         with pytest.raises(BootstrapEmailInUseError):
             bootstrap_admin(
-                db, "first.admin@example.org", ADMIN_PASSWORD, allow_additional=True
+                db,
+                "first.admin@example.org",
+                ADMIN_PASSWORD,
+                allow_additional=True,
             )
         with pytest.raises(ValueError):
             bootstrap_admin(db, "short@example.org", "short", allow_additional=True)
         second = bootstrap_admin(
-            db, "second@example.org", ADMIN_PASSWORD, allow_additional=True
+            db,
+            "second@example.org",
+            ADMIN_PASSWORD,
+            allow_additional=True,
         )
         assert second.role == "admin"
 
