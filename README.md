@@ -38,7 +38,7 @@
 | Area | Status |
 |---|---|
 | Research and design documents | Done: proposal, evidence of relevance, literature review, system and technology comparisons, requirements, architecture, UX prototype, verification plan |
-| Backend (FastAPI) | Architecture stages 0–6 complete: accounts, roles, doctor verification, consent and sharing, audit log, data export, account deletion (stages 0–4, commit `513132f`), child profiles managed by parents (stage 5) and patient account claiming (stage 6). Database migration head `f2b8d4e6a1c3`. Tracked in YouTrack task DIP-24 (in progress) |
+| Backend (FastAPI) | Architecture stages 0–6 complete: accounts, roles, doctor verification, consent and sharing, audit log, data export, account deletion (stages 0–4, commit `513132f`), child profiles managed by parents (stage 5) and patient account claiming (stage 6) — YouTrack DIP-24. Health data API (glucose readings, five log entry categories, revision history, export 1.3) implemented on branch `feature/dip-25-health-data-api`, not yet merged — YouTrack DIP-25. Database migration head `b6d2f8a1c9e4` |
 | Patient and parent mobile app (Flutter) | Planned; no application code in this repository yet (`mobile/` is a placeholder) |
 | Doctor panel (web) | Planned; not started |
 | AI modules (risk model, trends, AI coach) | Planned; `ml/` and `backend/app/ai/` are placeholders |
@@ -54,7 +54,7 @@ DiaDos helps people with diabetes, their parents and their doctors manage everyd
 | Group | Role in DiaDos |
 |---|---|
 | **People with type 1 diabetes** (primary target), including children and adolescents | Full feature set: logging, alerts, night-time hypoglycaemia risk, parent and doctor sharing |
-| **Parents** of children and adolescents with type 1 diabetes | Monitor readings and alerts with consent; create and manage profiles for younger children without an account (data entry by a parent is planned) |
+| **Parents** of children and adolescents with type 1 diabetes | Monitor readings and alerts with consent; create and manage profiles for younger children without an account, and enter their readings and log entries while they are minors |
 | **Doctors** | Read-only access to linked patients and a weekly report; no real-time monitoring |
 | **Adults with type 2 diabetes** (secondary group) | Basic features: logging, charts, reports, reminders. The profile stores the diabetes type |
 
@@ -87,14 +87,14 @@ Status values: **Implemented** (in the backend, covered by automated tests), **I
 | Parent visibility: alerts only or full history, chosen by the patient | FR-09 | Implemented |
 | Legal-representative consent required for parent access to a minor's data | FR-08, FR-10 | Implemented |
 | Append-only audit log; access history for the patient; audit view for admins | NFR-05 | Implemented |
-| Data export (JSON, format 1.2) and account deletion that keeps the medical history | FR-21 | Implemented |
+| Data export (JSON, format 1.3, including record authors and revision history) and account deletion that keeps the medical history | FR-21 | Implemented |
 | Alert recipient rules (who may receive an alert); no alert sending yet | FR-05 | Implemented (rules only) |
 | CI: lint, formatting, migrations, model/migration check, tests with coverage, secret scanning, Docker build | NFR-06, NFR-11 | Implemented |
 | Child profiles without an account, created and managed by a parent; several children per parent; relationship and consent status for each child | FR-10 | Implemented (stage 5) |
-| Data entry by a parent for a young child | FR-10 | Planned MVP (needs the health-log API) |
+| Data entry by a parent for a minor child (consented, full-visibility link) | FR-10 | Implemented (DIP-25, backend API) |
 | Patient account claiming: a child registers their own account with a one-time code from a parent and takes over the profile the parent created; a minor cannot remove their last guardian | FR-10 | Implemented (stage 6) |
 | Patient and parent mobile app (Flutter) | FR-01–FR-10, NFR-10 | Planned MVP |
-| Manual glucose entry with tags and context; meal, insulin, medication, activity and symptom log | FR-02, FR-03, FR-19 | Planned MVP (database tables exist, no API yet) |
+| Manual glucose entry with tags and context (mmol/L or mg/dL, range and unit mix-up checks, offline resend safety); meal, insulin, medication, activity and symptom log; soft delete and revision history | FR-02, FR-03, FR-19 | Implemented (DIP-25, backend API; meals in carbohydrate grams only, no bread units) |
 | Reading classification by thresholds; personal thresholds and quiet hours | FR-04, FR-06 | Planned MVP (thresholds and quiet hours are already stored in the profile) |
 | Critical alerts: push to patient and linked parents, on-device emergency screen | FR-05, FR-07, NFR-08 | Planned MVP |
 | Parent view of a child's readings, alerts and last sync time | FR-10 | Planned MVP |
@@ -125,9 +125,9 @@ Status values: **Implemented** (in the backend, covered by automated tests), **I
                   │        Backend (FastAPI)       │
                   │  auth · roles · consent ·      │  ──► Push notifications
                   │  sharing · audit · export ·    │      (FCM)  [planned]
-                  │  account deletion  [built]     │
-                  │  health log · alerts · reports │
-                  │  [planned]                     │
+                  │  account deletion ·            │
+                  │  health log  [built]           │
+                  │  alerts · reports  [planned]   │
                   └──────┬─────────────────┬───────┘
                          │                 │
               ┌──────────▼─────────┐  ┌────▼───────────────────┐
@@ -177,17 +177,18 @@ The backend is a FastAPI service in [`backend/`](backend). Its full design is de
   - **Guardian-managed profile** (implemented): when a minor deletes their account, parents with an active, consented link keep access and alerts.
   - **Parent-created child profile** (implemented, stage 5): a parent creates and manages the profile of a child who has no account, with an optional display name. The creating parent is the **primary parent** while their account and consented link are active; only they edit the profile, and a parent linked later never gains that right. Age 11 is a product milestone for a child's own account, not a legal age, and the legal-consent rule is kept configurable pending legal review in Kazakhstan.
   - **Account claiming** (implemented, stage 6): the primary parent (or a guardian with full access, for a guardian-managed profile) issues a one-time claim code, and the child registers a new patient account with it. The new account owns the existing profile: the profile id, `created_by_id` and history stay unchanged, no second profile is created, and parent links stay as they were. Claiming works only through a new registration. The minimum claim age (11 by default) is a configurable product rule pending legal review, not a legal threshold.
-- **Audit log** (`audit_log`) is append-only: a database trigger rejects every update and delete.
+- **Health records** (DIP-25): six categories belong to the profile: glucose readings (`glucose_reading`) and meal, insulin, activity, symptom and medication entries (`log_entry`, with a schema per kind). Each record stores its author (`created_by_id`), `updated_at` and soft-delete metadata (`deleted_at`, `deleted_by_id`); deleted records are hidden from the API but kept. Every change appends a full before/after snapshot to `health_record_revision` and a metadata-only audit row in the same transaction.
+- **Audit log** (`audit_log`) and `health_record_revision` are append-only: database triggers reject every update and delete.
 
-Tables with an API today: `user`, `patient_profile`, `care_link`, `invite_code`, `audit_log`. Tables that exist in the schema but have **no API yet**: `glucose_reading`, `log_entry`, `risk_prediction`, `reminder`, `alert`, `alert_delivery`, `device_token`.
+Tables with an API today: `user`, `patient_profile`, `care_link`, `invite_code`, `audit_log`, `glucose_reading`, `log_entry` (`health_record_revision` through the export). Tables that exist in the schema but have **no API yet**: `risk_prediction`, `reminder`, `alert`, `alert_delivery`, `device_token`.
 
 ### Roles
 
 | Role | How the account is created | Can access |
 |---|---|---|
 | Patient | Public registration, or registration with a claim code for a profile a parent created | Own profile and data; manages invites and links (a minor cannot remove their last guardian); sees who accessed their data |
-| Parent | Public registration, or registration through an invitation | A linked child's data according to the link's visibility; consent is required for a minor (under 18, or date of birth unknown). Creates and manages profiles for children without an account |
-| Doctor | Public registration, or registration through an invitation | Linked patients' data **only after an administrator verifies the doctor** |
+| Parent | Public registration, or registration through an invitation | A linked child's data according to the link's visibility; consent is required for a minor (under 18, or date of birth unknown). Creates and manages profiles for children without an account. Enters and edits a minor child's readings and log entries (full visibility and consent required); read-only for an adult's data |
+| Doctor | Public registration, or registration through an invitation | Linked patients' data, read-only, **only after an administrator verifies the doctor** |
 | Admin | Command-line bootstrap only; never through the public API | Doctor verification, the audit log |
 
 ### Authentication and authorization
@@ -195,14 +196,15 @@ Tables with an API today: `user`, `patient_profile`, `care_link`, `invite_code`,
 - Login returns a signed JWT (HS256) valid for 30 minutes by default (`JWT_ACCESS_TOKEN_EXPIRE_MINUTES`).
 - Every request reloads the account from the database, so the role, doctor verification status and account deletion are always current; the role claim in the token is never trusted on its own.
 - Patient data is reached only through `require_access`, which checks, in order: the requested resource type, that the profile exists, self-access by the owning patient, doctor verification, an active CareLink, legal consent for minors, and the link's visibility. Every successful read of another person's data writes a `medical.read` audit record.
+- Health records are changed only through `require_health_write`: by the patient, or by a parent with an active, consented, full-visibility link while the patient is a minor. Doctors, admins and other parents are read-only or refused.
 - **Doctor verification:** new doctors start as `PENDING_VERIFICATION`. An administrator moves them to `VERIFIED` or `REJECTED`; each decision is audited. Unverified doctors receive no patient data even through an active link; rejected doctors cannot accept new invitations.
 
 ### Data export and account deletion
 
-- `GET /api/v1/users/me/export` returns the user's own data as JSON (export format 1.2, described in [`docs/backend_auth.md`](docs/backend_auth.md)). Claim codes are never exported.
+- `GET /api/v1/users/me/export` returns the user's own data as JSON (export format 1.3, described in [`docs/backend_auth.md`](docs/backend_auth.md)): profile, readings and log entries with their authors and soft-delete metadata, and the full revision history of the user's own profile. A parent's export never contains a child's records. Claim codes, password hashes and tokens are never exported.
 - `DELETE /api/v1/users/me` requires the current password. The medical history is **kept**:
   - The login account becomes an anonymised placeholder: email replaced, password removed, `deleted_at` set. Its tokens stop working immediately.
-  - The patient profile and all readings, logs, alerts and audit records are kept; the profile is detached from the account.
+  - The patient profile and all readings, logs, revisions, alerts and audit records are kept; the profile is detached from the account.
   - An adult patient's care links are revoked. For a minor, parents with an active, consented link stay linked and the profile becomes guardian-managed; other links are revoked.
   - A parent or doctor loses only their own links.
   - Device tokens are deleted and unused invitations expire.
@@ -236,12 +238,16 @@ All endpoints are under `http://localhost:8000` in local development. Interactiv
 | GET | `/api/v1/children/{patient_id}` | Parent with an active, consented, full-visibility link | Read a child's profile |
 | PATCH | `/api/v1/children/{patient_id}` | Primary parent, child without an account | Update a child's profile |
 | POST, DELETE | `/api/v1/children/{patient_id}/claim-code` | Primary parent, or a guardian of a guardian-managed profile | Issue (shown once) or revoke the child's one-time claim code |
+| POST, GET | `/api/v1/patients/{patient_id}/readings` | Write: patient, or consented full parent of a minor. Read: also verified doctors and other full parents | Create (idempotent by `client_uuid`) or list glucose readings |
+| GET, PATCH, DELETE | `/api/v1/patients/{patient_id}/readings/{reading_id}` | As above (GET is a read, PATCH and DELETE are writes) | Read, change or soft-delete a reading |
+| POST, GET | `/api/v1/patients/{patient_id}/log-entries` | As for readings | Create or list meal, insulin, activity, symptom and medication entries |
+| GET, PATCH, DELETE | `/api/v1/patients/{patient_id}/log-entries/{entry_id}` | As for readings | Read, change or soft-delete a log entry |
 | GET | `/api/v1/admin/doctors` | Admin | List doctors by verification status |
 | POST | `/api/v1/admin/doctors/{doctor_id}/verify` | Admin | Verify a doctor |
 | POST | `/api/v1/admin/doctors/{doctor_id}/reject` | Admin | Reject or withdraw verification |
 | GET | `/api/v1/admin/audit` | Admin | Recent audit log entries |
 
-There are no endpoints yet for glucose readings, log entries, alerts, reminders, reports, risk predictions or the AI coach.
+There are no endpoints yet for alerts, reminders, reports, risk predictions or the AI coach. Field schemas, access rules and validation limits of the health data API are in [`docs/backend_auth.md`](docs/backend_auth.md).
 
 ---
 
@@ -380,7 +386,8 @@ The 3.9 and 3.0 mmol/L warning levels were confirmed by a general practitioner i
 ## Medical safety and data protection
 
 - **AI coach restrictions:** no insulin dosages, no diagnoses, no advice to stop or change treatment. Requests on these topics are refused and redirected to the care team.
-- **Data quality:** values outside 1.1–33.3 mmol/L are not saved silently; probable unit mix-ups are checked; with too few or outdated readings, risk is shown as "Not enough data", never as low risk.
+- **No dose calculation in the health log:** an insulin entry records the dose actually given; the backend never calculates, recommends or adjusts a dose, and never infers a cause for a symptom.
+- **Data quality:** glucose values outside 1.1–33.3 mmol/L and probable unit mix-ups are refused by the API (implemented); validation errors never repeat the submitted medical values; with too few or outdated readings, risk is shown as "Not enough data", never as low risk.
 - **Offline alerts:** critical alerts are generated on the device and shown immediately, even without internet.
 - **Access control:** role-based access checked on every request; the patient grants and revokes parent and doctor access; doctors must be verified; every access and sharing change is recorded in an append-only audit log.
 - **Minors:** parent access to a minor's data requires recorded legal-representative consent. A minor patient cannot remove their last guardian, only switch them to alerts only (product safety policy pending supervisor, medical and legal review).
@@ -399,6 +406,8 @@ Items in this list that depend on the mobile app, the alert engine or the AI mod
 - Backend dependencies are not pinned to exact versions.
 - A profile without an account (created by a parent, or guardian-managed after a minor deleted their account) cannot get a second parent or a doctor until the child claims it, and its only guardian cannot delete their account until another guardian is linked.
 - An adult's profile left after account deletion has no guardian, so it cannot be claimed.
+- Several health-log limits are temporary technical limits, not clinical rules: insulin dose maximum and precision, the insulin type list, medication dose units and maximum, meal and activity limits, and the unit mix-up thresholds. They await review by a doctor; see [`docs/backend_auth.md`](docs/backend_auth.md).
+- Meals are recorded in carbohydrate grams only; bread units (FR-03) are not implemented.
 
 ---
 
@@ -409,11 +418,11 @@ Items in this list that depend on the mobile app, the alert engine or the AI mod
 ├── backend/                   # FastAPI service
 │   ├── alembic/               # Migrations (alembic.ini in backend/)
 │   ├── app/
-│   │   ├── api/               # Routers: auth, users, sharing, admin; access dependencies
+│   │   ├── api/               # Routers: auth, users, sharing, children, readings, log entries, admin; access dependencies
 │   │   ├── core/              # Settings, database, security, admin bootstrap
 │   │   ├── models/            # SQLAlchemy models
 │   │   ├── schemas/           # Pydantic request and response models
-│   │   ├── services/          # Business logic: auth, profiles, sharing rules, export, deletion, alert routing
+│   │   ├── services/          # Business logic: auth, profiles, sharing rules, health records, export, deletion, alert routing
 │   │   └── ai/                # Placeholder for AI modules (planned)
 │   ├── tests/                 # pytest suites (PostgreSQL)
 │   ├── Dockerfile
@@ -443,7 +452,7 @@ Items in this list that depend on the mobile app, the alert engine or the AI mod
 | [Technology comparison](docs/technology-comparison.md) | Choice of technologies |
 | [Requirements specification](docs/requirements_specification.md) | Functional (FR) and non-functional (NFR) requirements |
 | [Architecture](docs/architecture.md) | Components, data model, PatientProfile refactoring status, key scenarios (Figures 1–5) |
-| [Backend authentication and roles](docs/backend_auth.md) | Roles, doctor verification, admin bootstrap, profile identity, export format, account deletion, child profiles, account claiming |
+| [Backend authentication and roles](docs/backend_auth.md) | Roles, doctor verification, admin bootstrap, profile identity, health data API, export format, account deletion, child profiles, account claiming |
 | [UX prototype](docs/ux_prototype.md) | Screens and user flows |
 | [Verification and evaluation plan](docs/verification_and_evaluation_plan.md) | Tests, E2E scenarios, AI evaluation |
 | [Project management and risks](docs/project_management_and_risks.md) | Workflow, milestones, dependencies, risks |

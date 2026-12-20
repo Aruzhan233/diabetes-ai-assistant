@@ -5,7 +5,7 @@ by a parent and becomes the owner of the existing, parent-created profile.
 Covers the claim itself (profile id, history and audit preserved, no second
 profile), the code lifecycle, who may issue, the age rule, ownership and
 isolation, the minor last-guardian rule (D8), parent access after a claim,
-account deletion, audit, export 1.2, access history and concurrency.
+account deletion, audit, export (1.2+), access history and concurrency.
 """
 
 import hashlib
@@ -815,7 +815,7 @@ def test_claimed_adult_deletion_revokes_every_link(
 # --- export and access history -----------------------------------------------
 
 
-def test_export_1_2_includes_the_display_name_and_no_claim_codes(
+def test_export_includes_the_display_name_and_no_claim_codes(
     client: TestClient, api_engine
 ) -> None:
     _, bearer = new_parent(api_engine)
@@ -827,7 +827,7 @@ def test_export_1_2_includes_the_display_name_and_no_claim_codes(
 
     assert response.status_code == 200
     exported = response.json()
-    assert exported["export_version"] == "1.2"
+    assert exported["export_version"] == "1.3"
     assert exported["patient_profile"]["id"] == str(child)
     assert exported["patient_profile"]["display_name"] == "Aliya"
     raw = response.text
