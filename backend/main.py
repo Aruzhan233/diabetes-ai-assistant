@@ -1,6 +1,8 @@
 from app.api.admin import router as admin_router
 from app.api.auth import router as auth_router
 from app.api.children import router as children_router
+from app.api.log_entries import router as log_entries_router
+from app.api.readings import router as readings_router
 from app.api.sharing import router as sharing_router
 from app.api.users import router as users_router
 from app.core.database import engine
@@ -18,6 +20,8 @@ app.include_router(auth_router, prefix="/api/v1/auth", tags=["auth"])
 app.include_router(users_router, prefix="/api/v1/users", tags=["users"])
 app.include_router(sharing_router, prefix="/api/v1", tags=["sharing"])
 app.include_router(children_router, prefix="/api/v1/children", tags=["children"])
+app.include_router(readings_router, prefix="/api/v1", tags=["readings"])
+app.include_router(log_entries_router, prefix="/api/v1", tags=["log-entries"])
 app.include_router(admin_router, prefix="/api/v1/admin", tags=["admin"])
 
 
