@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from datetime import date
+from dataclasses import dataclass
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -8,7 +8,9 @@ from app.core.security import USER_ROLES, decode_access_token
 from app.models.audit_log import AuditLog
 from app.models.care_link import CareLink
 from app.models.patient_profile import PatientProfile
-from app.models.user import User
+from app.models.user import DOCTOR_VERIFIED, User
+from app.services.guardianship import parent_consent_required
+from app.services.patient_profiles import get_profile
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError
@@ -16,8 +18,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 bearer_scheme = HTTPBearer(auto_error=False)
-MedicalResource = Literal["alerts", "glucose", "logs", "risk"]
-MEDICAL_RESOURCES = frozenset({"alerts", "glucose", "logs", "risk"})
+# "profile" is the patient profile itself (diabetes type, treatment, date of
+# birth, thresholds, quiet hours). Like every resource except "alerts", it is
+# full-history data: an alerts_only link never reaches it.
+MedicalResource = Literal["alerts", "glucose", "logs", "risk", "profile"]
+MEDICAL_RESOURCES = frozenset({"alerts", "glucose", "logs", "risk", "profile"})
 
 
 def get_current_user(
@@ -42,7 +47,9 @@ def get_current_user(
         raise unauthorized from None
 
     user = db.get(User, user_id)
-    if user is None:
+    # A deleted account keeps its row as a placeholder; its tokens stop
+    # working at once, even before they expire.
+    if user is None or user.deleted_at is not None:
         raise unauthorized
     return user
 
@@ -62,8 +69,35 @@ def require_roles(*roles: str) -> Callable[..., User]:
     return dependency
 
 
-def require_access(resource: MedicalResource) -> Callable[..., CareLink | None]:
-    """Build a FastAPI dependency for one medical resource type."""
+def require_verified_doctor(
+    user: Annotated[User, Depends(require_roles("doctor"))],
+) -> User:
+    """Allow only doctors whose current database status is VERIFIED."""
+    if user.doctor_verification_status != DOCTOR_VERIFIED:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Doctor verification required",
+        )
+    return user
+
+
+@dataclass(frozen=True)
+class PatientAccess:
+    """A granted access to one patient profile.
+
+    ``link`` is None when the patient is reading their own profile. Medical
+    rows for this access are those with ``profile_id == profile.id``.
+    """
+
+    profile: PatientProfile
+    link: CareLink | None
+
+
+def require_access(resource: MedicalResource) -> Callable[..., PatientAccess]:
+    """Build a FastAPI dependency for one medical resource type.
+
+    The ``patient_id`` path parameter is a PatientProfile id.
+    """
     if resource not in MEDICAL_RESOURCES:
         raise ValueError("Unsupported medical resource")
 
@@ -71,7 +105,7 @@ def require_access(resource: MedicalResource) -> Callable[..., CareLink | None]:
         patient_id: UUID,
         actor: Annotated[User, Depends(get_current_user)],
         db: Annotated[Session, Depends(get_db)],
-    ) -> CareLink | None:
+    ) -> PatientAccess:
         return _check_access(db, actor, patient_id, resource=resource)
 
     return dependency
@@ -80,60 +114,65 @@ def require_access(resource: MedicalResource) -> Callable[..., CareLink | None]:
 def _check_access(
     db: Session,
     actor: User,
-    patient_id: UUID,
+    profile_id: UUID,
     *,
     resource: MedicalResource,
     action: str = "medical.read",
-) -> CareLink | None:
-    """Authorize a medical resource using current database state.
+) -> PatientAccess:
+    """Authorize a medical resource of one PatientProfile using current DB state.
 
-    Successful cross-user reads enqueue an audit row in the caller's current
-    transaction. The endpoint must commit that transaction after the read;
-    this function flushes to surface audit failures but never commits the
-    endpoint's transaction itself.
+    ``profile_id`` is a PatientProfile id, never a user id. Successful reads of
+    another person's profile enqueue an audit row (target = profile id) in the
+    caller's current transaction. The endpoint must commit that transaction
+    after the read; this function flushes to surface audit failures but never
+    commits the endpoint's transaction itself.
     """
+    denied = HTTPException(status_code=403, detail="Access denied")
     if resource not in MEDICAL_RESOURCES:
-        raise HTTPException(status_code=403, detail="Access denied")
-    if actor.id == patient_id and actor.role == "patient":
-        return None
-    patient = db.get(User, patient_id)
-    if patient is None or patient.role != "patient":
-        raise HTTPException(status_code=403, detail="Access denied")
+        raise denied
+    profile = get_profile(db, profile_id)
+    if profile is None:
+        raise denied
+    if actor.role == "patient" and profile.user_id == actor.id:
+        return PatientAccess(profile=profile, link=None)
+    # Checked before any CareLink lookup, so an unverified or rejected doctor
+    # gets nothing even through a link that is still active.
+    if actor.role == "doctor" and actor.doctor_verification_status != DOCTOR_VERIFIED:
+        raise denied
+    ownerless = profile.user_id is None
+    if ownerless:
+        # A profile without an owner account (guardian-managed, Stage 4) is
+        # open only to its guardians: parents with an active, consented link.
+        if actor.role != "parent":
+            raise denied
+    else:
+        owner = db.get(User, profile.user_id)
+        if owner is None or owner.role != "patient" or owner.deleted_at is not None:
+            raise denied
     link = db.scalar(
         select(CareLink).where(
-            CareLink.patient_id == patient_id,
+            CareLink.profile_id == profile.id,
             CareLink.member_id == actor.id,
             CareLink.status == "active",
         )
     )
     if link is None or actor.role != link.role:
-        raise HTTPException(status_code=403, detail="Access denied")
-    if link.role == "parent":
-        profile = db.get(PatientProfile, patient_id)
-        if profile is None or profile.date_of_birth is None:
-            if not link.legal_representative_consent:
-                raise HTTPException(status_code=403, detail="Access denied")
-        else:
-            today = date.today()
-            age = (
-                today.year
-                - profile.date_of_birth.year
-                - (
-                    (today.month, today.day)
-                    < (profile.date_of_birth.month, profile.date_of_birth.day)
-                )
-            )
-            if age < 18 and not link.legal_representative_consent:
-                raise HTTPException(status_code=403, detail="Access denied")
+        raise denied
+    if (
+        link.role == "parent"
+        and parent_consent_required(profile)
+        and not link.legal_representative_consent
+    ):
+        raise denied
     if link.visibility == "alerts_only" and resource != "alerts":
-        raise HTTPException(status_code=403, detail="Access denied")
+        raise denied
     db.add(
         AuditLog(
             actor_id=actor.id,
             action=action,
-            target_id=patient_id,
+            target_id=profile.id,
             details={"resource": resource, "relationship": link.role},
         )
     )
     db.flush()
-    return link
+    return PatientAccess(profile=profile, link=link)

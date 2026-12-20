@@ -136,14 +136,24 @@ def make_user(session: Session, role: str = "patient") -> User:
     return user
 
 
-def test_valid_log_kind_and_risk_level_are_accepted(db_session: Session):
-    user = make_user(db_session)
+def make_profile(session: Session) -> PatientProfile:
+    """A patient account with its profile; the profile id differs from the user id."""
+    user = make_user(session)
+    profile = PatientProfile(user_id=user.id, created_by_id=user.id)
+    session.add(profile)
+    session.flush()
+    assert profile.id != user.id
+    return profile
 
-    db_session.add(LogEntry(patient_id=user.id, kind="meal"))
+
+def test_valid_log_kind_and_risk_level_are_accepted(db_session: Session):
+    profile = make_profile(db_session)
+
+    db_session.add(LogEntry(profile_id=profile.id, kind="meal"))
 
     db_session.add(
         RiskPrediction(
-            patient_id=user.id,
+            profile_id=profile.id,
             night_date=date.today(),
             risk_level="not_enough_data",
             model_version="test",
@@ -161,9 +171,9 @@ def test_invalid_log_kind_is_rejected(
     db_session: Session,
     kind: str,
 ):
-    user = make_user(db_session)
+    profile = make_profile(db_session)
 
-    db_session.add(LogEntry(patient_id=user.id, kind=kind))
+    db_session.add(LogEntry(profile_id=profile.id, kind=kind))
 
     with pytest.raises(IntegrityError):
         db_session.flush()
@@ -179,11 +189,11 @@ def test_invalid_risk_level_is_rejected(
     db_session: Session,
     level: str,
 ):
-    user = make_user(db_session)
+    profile = make_profile(db_session)
 
     db_session.add(
         RiskPrediction(
-            patient_id=user.id,
+            profile_id=profile.id,
             night_date=date.today(),
             risk_level=level,
             model_version="test",
@@ -222,135 +232,176 @@ def test_audit_log_update_and_delete_are_rejected(
     db_session.rollback()
 
 
-def test_deleting_user_preserves_audit_log_and_cascades_account_data(
-    db_session: Session,
-):
+def _assert_delete_refused(db_session: Session, obj, constraint: str) -> None:
+    """Deleting ``obj`` must fail on ``constraint``; the session is left unchanged."""
+    savepoint = db_session.begin_nested()
+    db_session.delete(obj)
+    with pytest.raises(IntegrityError, match=constraint):
+        db_session.flush()
+    savepoint.rollback()
+    db_session.expire_all()
+
+
+def test_hard_deleting_a_user_with_history_is_refused(db_session: Session):
+    # Stage 4: accounts are anonymised, never hard-deleted. RESTRICT is the
+    # safety net if anyone tries: nothing of the history disappears.
     user = make_user(db_session)
     member = make_user(db_session, role="parent")
-    measured_at = datetime.now(UTC)
-    audit_at = datetime.now(UTC)
-    audit_target_id = uuid.uuid4()
-    audit_details = {"source": "test", "retained": True}
-
-    profile = PatientProfile(user_id=user.id)
-    care_link = CareLink(
-        patient_id=user.id,
-        member_id=member.id,
-        role="parent",
-        visibility="full",
-        status="active",
-    )
-    invite = InviteCode(
-        patient_id=user.id,
-        code=f"invite-{uuid.uuid4()}",
-        for_role="parent",
-        expires_at=datetime.now(UTC),
-    )
-    reading = GlucoseReading(
-        patient_id=user.id,
-        client_uuid=uuid.uuid4(),
-        value_mmol=5.5,
-        measured_at=measured_at,
-    )
-    log_entry = LogEntry(patient_id=user.id, kind="meal")
-    risk = RiskPrediction(
-        patient_id=user.id,
-        night_date=date.today(),
-        risk_level="low",
-        model_version="test",
-    )
-    device = DeviceToken(
-        user_id=user.id,
-        token=f"device-{uuid.uuid4()}",
-        platform="ios",
-    )
-    reminder = Reminder(user_id=user.id, kind="medication", time=time(8, 0))
-    audit = AuditLog(
-        actor_id=user.id,
-        action="test.user_reference",
-        target_id=audit_target_id,
-        details=audit_details,
-        at=audit_at,
-    )
-    db_session.add_all(
-        [profile, care_link, invite, reading, log_entry, risk, device, reminder, audit]
-    )
+    profile = PatientProfile(user_id=user.id, created_by_id=user.id)
+    db_session.add(profile)
     db_session.flush()
-
+    rows = [_row_for(model, profile.id, member.id) for model in PROFILE_OWNED]
+    audit = AuditLog(actor_id=user.id, action="test.user_reference")
+    db_session.add_all([*rows, audit])
+    db_session.flush()
+    reading = next(row for row in rows if isinstance(row, GlucoseReading))
     alert = Alert(reading_id=reading.id, level="in_range")
     db_session.add(alert)
     db_session.flush()
-    delivery = AlertDelivery(
-        alert_id=alert.id,
-        recipient_id=member.id,
-        status="pending",
-    )
+    delivery = AlertDelivery(alert_id=alert.id, recipient_id=member.id)
     db_session.add(delivery)
     db_session.flush()
+    profile_id, audit_id, alert_id = profile.id, audit.id, alert.id
 
-    user_id = user.id
-    audit_id = audit.id
+    _assert_delete_refused(db_session, user, "violates foreign key constraint")
+    _assert_delete_refused(db_session, member, "violates foreign key constraint")
+
+    assert db_session.get(User, user.id) is not None
+    assert db_session.get(PatientProfile, profile_id).user_id == user.id
+    assert db_session.get(AuditLog, audit_id).actor_id == user.id
+    assert db_session.get(Alert, alert_id) is not None
+    assert db_session.get(AlertDelivery, delivery.id).recipient_id == member.id
+    for model in PROFILE_OWNED:
+        assert (
+            len(
+                db_session.scalars(
+                    select(model).where(model.profile_id == profile_id)
+                ).all()
+            )
+            == 1
+        )
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        "patient_profile_user_id_fkey",
+        "patient_profile_created_by_id_fkey",
+        "audit_log_actor_id_fkey",
+        "care_link_member_id_fkey",
+        "alert_delivery_recipient_id_fkey",
+    ],
+)
+def test_each_user_reference_restricts_hard_delete(db_session: Session, reference):
+    user = make_user(db_session, role="parent")
+    if reference == "patient_profile_user_id_fkey":
+        db_session.add(PatientProfile(user_id=user.id))
+    elif reference == "patient_profile_created_by_id_fkey":
+        db_session.add(PatientProfile(user_id=None, created_by_id=user.id))
+    elif reference == "audit_log_actor_id_fkey":
+        db_session.add(AuditLog(actor_id=user.id, action="test.reference"))
+    elif reference == "care_link_member_id_fkey":
+        profile = make_profile(db_session)
+        db_session.add(
+            CareLink(profile_id=profile.id, member_id=user.id, role="parent")
+        )
+    else:
+        profile = make_profile(db_session)
+        reading = _row_for(GlucoseReading, profile.id)
+        db_session.add(reading)
+        db_session.flush()
+        alert = Alert(reading_id=reading.id, level="low")
+        db_session.add(alert)
+        db_session.flush()
+        db_session.add(AlertDelivery(alert_id=alert.id, recipient_id=user.id))
+    db_session.flush()
+
+    _assert_delete_refused(db_session, user, reference)
+    assert db_session.get(User, user.id) is not None
+
+
+def test_device_tokens_still_cascade_with_an_unreferenced_user(db_session: Session):
+    # device_token stays ON DELETE CASCADE: tokens are account data, not history.
+    user = make_user(db_session, role="parent")
+    token = DeviceToken(user_id=user.id, token=f"device-{uuid.uuid4()}")
+    db_session.add(token)
+    db_session.flush()
+    token_id = token.id
 
     db_session.delete(user)
     db_session.flush()
+    db_session.expire_all()
 
-    db_session.expire(audit)
-    retained_audit = db_session.get(AuditLog, audit_id)
-    assert retained_audit is not None
-    assert retained_audit.actor_id is None
-    assert retained_audit.action == "test.user_reference"
-    assert retained_audit.target_id == audit_target_id
-    assert retained_audit.details == audit_details
-    assert retained_audit.at == audit_at
-
-    assert db_session.get(User, user_id) is None
-    for model, predicate in (
-        (PatientProfile, PatientProfile.user_id == user_id),
-        (CareLink, (CareLink.patient_id == user_id) | (CareLink.member_id == user_id)),
-        (InviteCode, InviteCode.patient_id == user_id),
-        (GlucoseReading, GlucoseReading.patient_id == user_id),
-        (LogEntry, LogEntry.patient_id == user_id),
-        (RiskPrediction, RiskPrediction.patient_id == user_id),
-        (DeviceToken, DeviceToken.user_id == user_id),
-        (Reminder, Reminder.user_id == user_id),
-        (Alert, Alert.reading_id == reading.id),
-        (AlertDelivery, AlertDelivery.alert_id == alert.id),
-    ):
-        assert db_session.scalars(select(model).where(predicate)).all() == []
+    assert db_session.get(DeviceToken, token_id) is None
 
 
-def test_manual_actor_null_update_after_user_delete_is_rejected(
-    db_session: Session,
-):
+def test_audit_author_cannot_be_hard_deleted_or_blanked(db_session: Session):
     user = make_user(db_session)
     audit = AuditLog(actor_id=user.id, action="test.user_reference")
     db_session.add(audit)
     db_session.flush()
-
     audit_id = audit.id
-    db_session.delete(user)
-    db_session.flush()
 
-    db_session.expire(audit)
-    retained_audit = db_session.get(AuditLog, audit_id)
-    assert retained_audit is not None
-    assert retained_audit.actor_id is None
+    _assert_delete_refused(db_session, user, "audit_log_actor_id_fkey")
+    assert db_session.get(AuditLog, audit_id).actor_id == user.id
 
-    with pytest.raises(DBAPIError):
+    # The append-only trigger still rejects a manual blanking of the author.
+    with pytest.raises(DBAPIError, match="append-only"):
         db_session.execute(
             text("UPDATE audit_log SET actor_id = NULL WHERE id = :audit_id"),
             {"audit_id": audit_id},
         )
-
     db_session.rollback()
 
 
+@pytest.mark.parametrize(
+    ("deleted_at", "password_hash", "email", "accepted"),
+    [
+        (None, "hash", "person@example.test", True),
+        (None, None, "person@example.test", False),
+        ("now", "hash", "placeholder", False),
+        ("now", None, "person@example.test", False),
+        ("now", None, "placeholder", True),
+    ],
+    ids=[
+        "active-with-password",
+        "active-without-password",
+        "deleted-with-password",
+        "deleted-with-real-email",
+        "deleted-placeholder",
+    ],
+)
+def test_deleted_account_must_have_no_credentials(
+    db_session: Session, deleted_at, password_hash, email, accepted
+):
+    user_id = uuid.uuid4()
+    db_session.add(
+        User(
+            id=user_id,
+            role="parent",
+            password_hash=password_hash,
+            email=(
+                f"deleted-{user_id}@deleted.invalid"
+                if email == "placeholder"
+                else email
+            ),
+            deleted_at=datetime.now(UTC) if deleted_at else None,
+        )
+    )
+    if accepted:
+        db_session.flush()
+    else:
+        with pytest.raises(IntegrityError, match="ck_user_deleted_has_no_credentials"):
+            db_session.flush()
+        db_session.rollback()
+
+
 def test_glucose_valid_value_is_accepted(db_session: Session):
-    user = make_user(db_session)
+    profile = make_profile(db_session)
 
     db_session.add(
         GlucoseReading(
-            patient_id=user.id,
+            profile_id=profile.id,
             client_uuid=uuid.uuid4(),
             value_mmol=5.5,
             measured_at=datetime.now(UTC),
@@ -361,11 +412,11 @@ def test_glucose_valid_value_is_accepted(db_session: Session):
 
 
 def test_invalid_glucose_value_is_rejected(db_session: Session):
-    user = make_user(db_session)
+    profile = make_profile(db_session)
 
     db_session.add(
         GlucoseReading(
-            patient_id=user.id,
+            profile_id=profile.id,
             client_uuid=uuid.uuid4(),
             value_mmol=0,
             measured_at=datetime.now(UTC),
@@ -381,12 +432,12 @@ def test_invalid_glucose_value_is_rejected(db_session: Session):
 def test_invalid_care_link_role_is_rejected(
     db_session: Session,
 ):
-    patient = make_user(db_session)
+    profile = make_profile(db_session)
     member = make_user(db_session, role="parent")
 
     db_session.add(
         CareLink(
-            patient_id=patient.id,
+            profile_id=profile.id,
             member_id=member.id,
             role="admin",
             visibility="full",
@@ -414,6 +465,7 @@ def test_registered_metadata_contains_all_required_tables():
         "reminder",
         "risk_prediction",
         "audit_log",
+        "profile_claim_code",
     }
 
 
@@ -425,11 +477,11 @@ def test_invalid_risk_probability_is_rejected(
     db_session: Session,
     probability: float,
 ):
-    user = make_user(db_session)
+    profile = make_profile(db_session)
 
     db_session.add(
         RiskPrediction(
-            patient_id=user.id,
+            profile_id=profile.id,
             night_date=date.today(),
             risk_level="low",
             probability=probability,
@@ -441,3 +493,221 @@ def test_invalid_risk_probability_is_rejected(
         db_session.flush()
 
     db_session.rollback()
+
+
+# --- Stage 1: patient_profile has its own identity -------------------------
+
+
+def test_patient_profile_gets_its_own_id(db_session: Session):
+    user = make_user(db_session)
+    profile = PatientProfile(user_id=user.id, created_by_id=user.id)
+    db_session.add(profile)
+    db_session.flush()
+
+    assert profile.id is not None
+    assert profile.id != user.id
+    assert db_session.get(PatientProfile, profile.id) is profile
+
+
+def test_patient_profile_can_exist_without_an_account(db_session: Session):
+    parent = make_user(db_session, role="parent")
+    child = PatientProfile(user_id=None, created_by_id=parent.id)
+    db_session.add(child)
+    db_session.flush()
+
+    assert child.user_id is None
+    assert child.created_by_id == parent.id
+
+
+def test_several_profiles_without_an_account_are_allowed(db_session: Session):
+    parent = make_user(db_session, role="parent")
+    db_session.add_all(
+        [
+            PatientProfile(user_id=None, created_by_id=parent.id),
+            PatientProfile(user_id=None, created_by_id=parent.id),
+        ]
+    )
+    db_session.flush()
+
+    count = db_session.scalar(
+        select(text("count(*)"))
+        .select_from(PatientProfile)
+        .where(PatientProfile.user_id.is_(None))
+    )
+    assert count == 2
+
+
+def test_an_account_cannot_own_two_profiles(db_session: Session):
+    user = make_user(db_session)
+    db_session.add(PatientProfile(user_id=user.id))
+    db_session.flush()
+
+    db_session.add(PatientProfile(user_id=user.id))
+    with pytest.raises(IntegrityError, match="uq_patient_profile_user_id"):
+        db_session.flush()
+    db_session.rollback()
+
+
+def test_deleting_the_creator_is_refused(db_session: Session):
+    parent = make_user(db_session, role="parent")
+    child = PatientProfile(user_id=None, created_by_id=parent.id)
+    db_session.add(child)
+    db_session.flush()
+
+    _assert_delete_refused(db_session, parent, "patient_profile_created_by_id_fkey")
+    assert db_session.get(PatientProfile, child.id).created_by_id == parent.id
+
+
+def test_deleting_the_owner_is_refused(db_session: Session):
+    user = make_user(db_session)
+    profile = PatientProfile(user_id=user.id)
+    db_session.add(profile)
+    db_session.flush()
+
+    _assert_delete_refused(db_session, user, "patient_profile_user_id_fkey")
+    assert db_session.get(PatientProfile, profile.id).user_id == user.id
+
+
+# --- Stage 3: patient data references patient_profile.id --------------------
+
+
+def _row_for(model, profile_id, member_id=None):
+    now = datetime.now(UTC)
+    return {
+        GlucoseReading: lambda: GlucoseReading(
+            profile_id=profile_id,
+            client_uuid=uuid.uuid4(),
+            value_mmol=5.5,
+            measured_at=now,
+        ),
+        LogEntry: lambda: LogEntry(profile_id=profile_id, kind="meal"),
+        RiskPrediction: lambda: RiskPrediction(
+            profile_id=profile_id,
+            night_date=date.today(),
+            risk_level="low",
+            model_version="test",
+        ),
+        CareLink: lambda: CareLink(
+            profile_id=profile_id, member_id=member_id, role="parent"
+        ),
+        InviteCode: lambda: InviteCode(
+            profile_id=profile_id,
+            code=f"invite-{uuid.uuid4()}",
+            for_role="parent",
+            expires_at=now,
+        ),
+        Reminder: lambda: Reminder(
+            profile_id=profile_id, kind="medication", time=time(8, 0)
+        ),
+    }[model]()
+
+
+PROFILE_OWNED = [
+    GlucoseReading,
+    LogEntry,
+    RiskPrediction,
+    CareLink,
+    InviteCode,
+    Reminder,
+]
+
+
+@pytest.mark.parametrize("model", PROFILE_OWNED, ids=lambda m: m.__tablename__)
+def test_profile_owned_rows_require_an_existing_profile(db_session: Session, model):
+    member = make_user(db_session, role="parent")
+    db_session.add(_row_for(model, uuid.uuid4(), member.id))
+
+    with pytest.raises(IntegrityError, match=f"{model.__tablename__}_profile_id_fkey"):
+        db_session.flush()
+    db_session.rollback()
+
+
+@pytest.mark.parametrize("model", PROFILE_OWNED, ids=lambda m: m.__tablename__)
+def test_a_user_id_is_not_accepted_as_profile_id(db_session: Session, model):
+    profile = make_profile(db_session)
+    member = make_user(db_session, role="parent")
+    db_session.add(_row_for(model, profile.user_id, member.id))
+
+    with pytest.raises(IntegrityError, match=f"{model.__tablename__}_profile_id_fkey"):
+        db_session.flush()
+    db_session.rollback()
+
+
+def test_reading_client_uuid_is_unique_per_profile(db_session: Session):
+    first, second = make_profile(db_session), make_profile(db_session)
+    client_uuid = uuid.uuid4()
+    for profile in (first, second):
+        db_session.add(
+            GlucoseReading(
+                profile_id=profile.id,
+                client_uuid=client_uuid,
+                value_mmol=5.5,
+                measured_at=datetime.now(UTC),
+            )
+        )
+    db_session.flush()  # same client_uuid on two profiles is fine
+
+    db_session.add(
+        GlucoseReading(
+            profile_id=first.id,
+            client_uuid=client_uuid,
+            value_mmol=6.0,
+            measured_at=datetime.now(UTC),
+        )
+    )
+    with pytest.raises(IntegrityError, match="uq_glucose_reading_profile_client"):
+        db_session.flush()
+    db_session.rollback()
+
+
+def test_one_care_link_per_profile_and_member(db_session: Session):
+    profile = make_profile(db_session)
+    other = make_profile(db_session)
+    parent = make_user(db_session, role="parent")
+    db_session.add_all(
+        [
+            CareLink(profile_id=profile.id, member_id=parent.id, role="parent"),
+            CareLink(profile_id=other.id, member_id=parent.id, role="parent"),
+        ]
+    )
+    db_session.flush()  # one parent linked to two children
+
+    db_session.add(CareLink(profile_id=profile.id, member_id=parent.id, role="parent"))
+    with pytest.raises(IntegrityError, match="uq_care_link_profile_member"):
+        db_session.flush()
+    db_session.rollback()
+
+
+def test_profile_without_account_can_own_rows(db_session: Session):
+    parent = make_user(db_session, role="parent")
+    child = PatientProfile(user_id=None, created_by_id=parent.id)
+    db_session.add(child)
+    db_session.flush()
+    for model in PROFILE_OWNED:
+        db_session.add(_row_for(model, child.id, parent.id))
+    db_session.flush()
+
+
+@pytest.mark.parametrize("model", PROFILE_OWNED, ids=lambda m: m.__tablename__)
+def test_a_profile_with_history_cannot_be_hard_deleted(db_session: Session, model):
+    profile = make_profile(db_session)
+    member = make_user(db_session, role="parent")
+    row = _row_for(model, profile.id, member.id)
+    db_session.add(row)
+    db_session.flush()
+
+    _assert_delete_refused(
+        db_session, profile, f"{model.__tablename__}_profile_id_fkey"
+    )
+    assert db_session.get(model, row.id) is not None
+
+
+def test_deleting_a_member_is_refused_and_keeps_the_link(db_session: Session):
+    profile = make_profile(db_session)
+    parent = make_user(db_session, role="parent")
+    link = CareLink(profile_id=profile.id, member_id=parent.id, role="parent")
+    db_session.add(link)
+    db_session.flush()
+
+    _assert_delete_refused(db_session, parent, "care_link_member_id_fkey")
+    assert db_session.get(CareLink, link.id).status == "active"

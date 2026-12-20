@@ -30,9 +30,9 @@ class CareLink(Base):
             name="ck_care_link_status",
         ),
         UniqueConstraint(
-            "patient_id",
+            "profile_id",
             "member_id",
-            name="uq_care_link_patient_member",
+            name="uq_care_link_profile_member",
         ),
     )
 
@@ -41,14 +41,18 @@ class CareLink(Base):
         default=uuid.uuid4,
     )
 
-    patient_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("user.id", ondelete="CASCADE"),
+    # The PatientProfile this row belongs to (not a user id). RESTRICT: medical
+    # history is never removed by deleting a profile (Stage 4).
+    profile_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("patient_profile.id", ondelete="RESTRICT"),
         nullable=False,
         index=True,
     )
 
+    # Account deletion revokes the link and keeps the row; RESTRICT refuses a
+    # hard delete of the member's account.
     member_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("user.id", ondelete="CASCADE"),
+        ForeignKey("user.id", ondelete="RESTRICT"),
         nullable=False,
         index=True,
     )

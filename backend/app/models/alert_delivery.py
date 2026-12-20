@@ -37,8 +37,10 @@ class AlertDelivery(Base):
         index=True,
     )
 
+    # Delivery history is kept when the recipient deletes their account (the
+    # row then points at the anonymised placeholder); RESTRICT, never CASCADE.
     recipient_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("user.id", ondelete="CASCADE"),
+        ForeignKey("user.id", ondelete="RESTRICT"),
         nullable=False,
         index=True,
     )
