@@ -4,14 +4,26 @@ from typing import Annotated
 from app.api.dependencies import get_current_user
 from app.core.database import get_db
 from app.models.user import User
-from app.schemas.users import PatientProfilePatch, PatientProfileRead, UserPublic
+from app.schemas.users import (
+    AccountDeletionRequest,
+    PatientProfilePatch,
+    PatientProfileRead,
+    UserPublic,
+)
+from app.services.account_deletion import (
+    InactiveAccountError,
+    InvalidPasswordError,
+    LastAdminError,
+    LastGuardianError,
+    LockUnavailableError,
+    delete_account,
+)
 from app.services.data_export import export_user_data
 from app.services.users import (
-    delete_user_account,
     get_patient_profile,
     update_patient_profile,
 )
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Response, status
 from sqlalchemy.orm import Session
 
 router = APIRouter()
@@ -38,10 +50,43 @@ def current_user(user: Annotated[User, Depends(get_current_user)]) -> User:
 
 @router.delete("/me", status_code=status.HTTP_204_NO_CONTENT)
 def delete_current_user(
+    body: Annotated[AccountDeletionRequest, Body()],
     user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> Response:
-    delete_user_account(db, user)
+    """Delete the caller's account; the medical profile and history are kept."""
+    try:
+        delete_account(db, user, body.password)
+    except InvalidPasswordError:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Password confirmation failed",
+        ) from None
+    except InactiveAccountError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Not authenticated",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from None
+    except LastAdminError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="The last active administrator cannot be deleted",
+        ) from None
+    except LastGuardianError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": "You are the only guardian of a patient profile "
+                "without an account; link another guardian first",
+                "profile_ids": [str(pid) for pid in exc.profile_ids],
+            },
+        ) from None
+    except LockUnavailableError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Please retry the request",
+        ) from None
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

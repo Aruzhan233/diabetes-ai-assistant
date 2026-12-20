@@ -36,7 +36,8 @@ class PatientProfilePatch(BaseModel):
 class PatientProfileRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    user_id: UUID
+    id: UUID
+    user_id: UUID | None
     diabetes_type: DiabetesType | None
     treatment_type: TreatmentType | None
     units: DisplayUnits
@@ -52,5 +53,34 @@ class UserPublic(BaseModel):
     id: UUID
     email: str
     role: Literal["patient", "parent", "doctor", "admin"]
+    doctor_verification_status: (
+        Literal["PENDING_VERIFICATION", "VERIFIED", "REJECTED"] | None
+    ) = None
     language: str
     created_at: datetime
+
+
+class AccountDeletionRequest(BaseModel):
+    """Body of DELETE /users/me: the current password, re-entered (D4)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    password: str = Field(min_length=1, max_length=128)
+
+
+class DoctorVerificationRead(BaseModel):
+    """Admin view of a doctor account awaiting or holding a verification decision."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    email: str
+    doctor_verification_status: Literal["PENDING_VERIFICATION", "VERIFIED", "REJECTED"]
+    created_at: datetime
+
+
+class DoctorDecisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Optional operator note kept in the audit log. Must not contain patient data.
+    reason: str | None = Field(default=None, max_length=500)

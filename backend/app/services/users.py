@@ -3,12 +3,13 @@ from uuid import UUID
 from app.models.patient_profile import PatientProfile
 from app.models.user import User
 from app.schemas.users import PatientProfilePatch
-from sqlalchemy import select
+from app.services.patient_profiles import get_profile_for_user
 from sqlalchemy.orm import Session
 
 
 def get_patient_profile(db: Session, user_id: UUID) -> PatientProfile | None:
-    return db.scalar(select(PatientProfile).where(PatientProfile.user_id == user_id))
+    """Return the profile owned by this account (looked up by owner, not by key)."""
+    return get_profile_for_user(db, user_id)
 
 
 def update_patient_profile(
@@ -36,11 +37,5 @@ def update_patient_profile(
     return profile
 
 
-def delete_user_account(db: Session, user: User) -> None:
-    """Delete the authenticated user's account and commit database cascades."""
-    try:
-        db.delete(user)
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise
+# Account deletion lives in app.services.account_deletion (Stage 4): it keeps
+# the profile and history and anonymises the account instead of deleting rows.

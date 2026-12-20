@@ -81,6 +81,11 @@ jobs:
         working-directory: backend
         run: alembic upgrade head
 
+      - name: Check models and migrations are in sync
+        working-directory: backend
+        # Read-only: fails if the SQLAlchemy models would need a new migration.
+        run: alembic check
+
       - name: Run backend tests with coverage
         run: pytest backend/tests/ --cov=backend/app --cov-report=term-missing
 
