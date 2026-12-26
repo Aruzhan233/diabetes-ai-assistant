@@ -21,7 +21,6 @@ class EmailField extends StatelessWidget {
       autofillHints: const [AutofillHints.email],
       decoration: InputDecoration(
         labelText: l10n.email,
-        border: const OutlineInputBorder(),
       ),
       validator: (value) =>
           _pattern.hasMatch((value ?? '').trim()) ? null : l10n.emailInvalid,
@@ -46,7 +45,6 @@ class PasswordField extends StatelessWidget {
       ],
       decoration: InputDecoration(
         labelText: l10n.password,
-        border: const OutlineInputBorder(),
       ),
       // Same limits as the backend: 8 characters and 72 bytes (bcrypt).
       validator: (value) {

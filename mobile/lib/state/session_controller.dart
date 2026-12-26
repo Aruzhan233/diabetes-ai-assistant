@@ -20,6 +20,7 @@ class SessionController extends ChangeNotifier {
 
   static const _sessionKey = 'session';
   static const _languageKey = 'language';
+  static const _introKey = 'intro_seen';
   static const languages = ['ru', 'kk', 'en'];
 
   final ApiClient api;
@@ -30,6 +31,11 @@ class SessionController extends ChangeNotifier {
   PatientProfile? profile;
   bool needsSignIn = false;
   String language = 'ru';
+  bool introSeen = false;
+
+  /// Phone number of a parent or a close person for the emergency screen. It is
+  /// kept only on this phone, because the backend has no field for it.
+  String? emergencyPhone;
 
   /// Profile whose readings may be sent and loaded now, or null.
   String? get syncProfileId => needsSignIn ? null : profile?.id;
@@ -38,6 +44,7 @@ class SessionController extends ChangeNotifier {
     try {
       final saved = await store.read(_languageKey) ?? deviceLanguage;
       if (languages.contains(saved)) language = saved!;
+      introSeen = await store.read(_introKey) != null;
 
       final raw = await store.read(_sessionKey);
       if (raw != null) {
@@ -46,6 +53,7 @@ class SessionController extends ChangeNotifier {
         final cached = json['profile'] as Map<String, dynamic>?;
         profile = cached == null ? null : PatientProfile(cached);
         api.token = json['token'] as String?;
+        emergencyPhone = await store.read(_phoneKey(user!));
       }
     } catch (error) {
       // Unreadable storage (for example a lost key): the user signs in again.
@@ -63,10 +71,14 @@ class SessionController extends ChangeNotifier {
     final sameUser = result.user.id == user?.id;
     api.token = result.token;
     user = result.user;
-    if (!sameUser) profile = null;
+    if (!sameUser) {
+      profile = null;
+      emergencyPhone = null;
+    }
     needsSignIn = false;
     status = SessionStatus.signedIn;
     try {
+      emergencyPhone = await store.read(_phoneKey(result.user));
       if (result.user.isPatient) profile = await api.getProfile();
     } on Exception {
       // Signed in, but the profile did not load: the app offers a retry.
@@ -112,9 +124,27 @@ class SessionController extends ChangeNotifier {
     }
   }
 
+  static String _phoneKey(AppUser user) => 'emergency_phone_${user.id}';
+
+  Future<void> setEmergencyPhone(String? value) async {
+    final owner = user;
+    if (owner == null) return;
+    final key = _phoneKey(owner);
+    await (value == null ? store.delete(key) : store.write(key, value));
+    emergencyPhone = value;
+    notifyListeners();
+  }
+
+  Future<void> finishIntro() async {
+    introSeen = true;
+    notifyListeners();
+    await store.write(_introKey, '1');
+  }
+
   Future<void> signOut() async {
     user = null;
     profile = null;
+    emergencyPhone = null;
     needsSignIn = false;
     api.token = null;
     status = SessionStatus.signedOut;

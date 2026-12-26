@@ -4,19 +4,27 @@ import 'package:flutter/material.dart';
 
 import 'core/theme.dart';
 import 'l10n/app_localizations.dart';
-import 'screens/home_screen.dart';
+import 'screens/intro_screen.dart';
 import 'screens/login_screen.dart';
+import 'screens/main_shell.dart';
 import 'screens/onboarding_screen.dart';
 import 'screens/simple_screens.dart';
 import 'state/app_scope.dart';
+import 'state/log_controller.dart';
 import 'state/readings_controller.dart';
 import 'state/session_controller.dart';
 
 class DiaDosApp extends StatefulWidget {
-  const DiaDosApp({super.key, required this.session, required this.readings});
+  const DiaDosApp({
+    super.key,
+    required this.session,
+    required this.readings,
+    required this.logs,
+  });
 
   final SessionController session;
   final ReadingsController readings;
+  final LogController logs;
 
   @override
   State<DiaDosApp> createState() => _DiaDosAppState();
@@ -48,6 +56,9 @@ class _DiaDosAppState extends State<DiaDosApp> {
     final user = widget.session.user;
     final patientId = user != null && user.isPatient ? user.id : null;
     unawaited(widget.readings.bind(patientId));
+    unawaited(
+      widget.logs.bind(patientId == null ? null : widget.session.profile?.id),
+    );
     _sync();
   }
 
@@ -58,6 +69,7 @@ class _DiaDosAppState extends State<DiaDosApp> {
     return AppScope(
       session: widget.session,
       readings: widget.readings,
+      logs: widget.logs,
       child: ListenableBuilder(
         listenable: widget.session,
         builder: (context, _) => MaterialApp(
@@ -77,15 +89,15 @@ class _DiaDosAppState extends State<DiaDosApp> {
     final session = widget.session;
     switch (session.status) {
       case SessionStatus.loading:
-        return const Scaffold(body: Center(child: CircularProgressIndicator()));
+        return const SplashScreen();
       case SessionStatus.signedOut:
-        return const LoginScreen();
+        return session.introSeen ? const LoginScreen() : const IntroScreen();
       case SessionStatus.signedIn:
         if (!session.user!.isPatient) return const OtherRoleScreen();
         final profile = session.profile;
         if (profile == null) return const ProfileRetryScreen();
         if (!profile.isOnboarded) return const OnboardingScreen();
-        return const HomeScreen();
+        return const MainShell();
     }
   }
 }

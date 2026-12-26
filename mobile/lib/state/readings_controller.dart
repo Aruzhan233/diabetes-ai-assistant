@@ -141,6 +141,23 @@ class ReadingsController extends ChangeNotifier {
     return true;
   }
 
+  /// Deletes a reading that is already on the server (needs the internet).
+  Future<void> remove(GlucoseReading reading) async {
+    final owner = _userId;
+    final serverId = reading.serverId;
+    final profileId = syncProfileId();
+    if (owner == null || profileId == null) throw const ApiException(401);
+    if (serverId == null) return;
+    await api.deleteReading(profileId, serverId);
+    if (owner != _userId) return;
+    _items = [
+      for (final item in _items)
+        if (item.clientUuid != reading.clientUuid) item,
+    ];
+    notifyListeners();
+    await _persist(owner);
+  }
+
   /// Removes the current user's readings from the phone.
   Future<void> clearLocal() async {
     final owner = _userId;
