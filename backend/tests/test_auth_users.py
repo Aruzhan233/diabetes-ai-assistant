@@ -673,6 +673,7 @@ def test_user_data_export_is_scoped_and_redacts_secrets(
         "patient_profile",
         "glucose_readings",
         "log_entries",
+        "health_record_revisions",
         "risk_predictions",
         "alerts",
         "alert_deliveries",
@@ -691,10 +692,11 @@ def test_user_data_export_is_scoped_and_redacts_secrets(
     assert exported["patient_profile"]["user_id"] == exported["user"]["id"]
     assert exported["patient_profile"]["created_by_id"] == exported["user"]["id"]
     assert exported["patient_profile"]["id"] != exported["user"]["id"]
-    # Export 1.2 keeps the 1.1 rules: patient_id (kept for 1.0 clients) and
+    # Export 1.3 keeps the 1.1 rules: patient_id (kept for 1.0 clients) and
     # profile_id both hold the PatientProfile id; reminders keep user_id for 1.0
-    # clients. 1.2 adds patient_profile.display_name.
-    assert exported["export_version"] == "1.2"
+    # clients. 1.2 added patient_profile.display_name; 1.3 adds health-record
+    # metadata and revisions (test_health_export.py).
+    assert exported["export_version"] == "1.3"
     assert exported["patient_profile"]["display_name"] is None
     assert exported["patient_profile"]["id"] == expected_profile_id
     for section in ("glucose_readings", "log_entries", "risk_predictions"):
@@ -766,6 +768,7 @@ def test_user_data_export_returns_empty_collections(
     for collection in (
         "glucose_readings",
         "log_entries",
+        "health_record_revisions",
         "risk_predictions",
         "alerts",
         "alert_deliveries",

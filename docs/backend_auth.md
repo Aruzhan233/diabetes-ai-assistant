@@ -75,8 +75,8 @@ code relies on that.
 - `GET /api/v1/users/me/profile` returns the profile `id` and its `user_id`.
 - Care links (`GET /api/v1/links`, invite acceptance, `PATCH /api/v1/links/{id}`)
   return `patient_id` and `profile_id`, both the patient's **profile id**.
-- Audit rows about a patient (`medical.read`, `sharing.*`) name the profile id
-  as `target_id`. `/me/access-history` matches both the profile id and the
+- Audit rows about a patient (`medical.read`, `health.*`, `sharing.*`) name the
+  profile id as `target_id`. `/me/access-history` matches both the profile id and the
   account id, so older rows stay visible.
 - Doctor verification is still checked on every patient-data request, before
   any care-link lookup.
@@ -88,11 +88,166 @@ side of a care link is the profile; `care_link.member_id` is still the parent's
 or doctor's user id. Account deletion keeps the profile and these rows (see
 below).
 
-## Data export format (version 1.2)
+## Health data API (DIP-25, migrations `a4c7e9b2d1f5` and `b6d2f8a1c9e4`)
 
-`GET /api/v1/users/me/export` returns `"export_version": "1.2"`. Version 1.2
-adds `patient_profile.display_name`; everything else is as in version 1.1.
-Claim codes and their hashes are never exported.
+Glucose readings and log entries belong to a **PatientProfile**
+(`profile_id`), never to a login account. They stay attached to the profile
+when its account is claimed, detached or deleted. All paths take a profile id
+as `{patient_id}`.
+
+**Six categories.** Glucose readings (table `glucose_reading`) and five log
+entry kinds in table `log_entry`: `meal`, `insulin`, `activity`, `symptom`,
+`medication`.
+
+**Endpoints** (all under `/api/v1`):
+
+| Method | Path | Access | Result |
+| --- | --- | --- | --- |
+| POST | `/patients/{patient_id}/readings` | Write | 201 new reading; 200 for an identical resend (see idempotency) |
+| GET | `/patients/{patient_id}/readings` | Read | Active readings. Filters `measured_from`, `measured_to` (inclusive, timezone required), `limit` 1–200 (default 100), `offset` |
+| GET | `/patients/{patient_id}/readings/{reading_id}` | Read | One active reading, or 404 `reading_not_found` |
+| PATCH | `/patients/{patient_id}/readings/{reading_id}` | Write | Change `value` with `unit`, `tag`, `context` or `measured_at` (`tag` and `context` can be cleared with null) |
+| DELETE | `/patients/{patient_id}/readings/{reading_id}` | Write | Soft delete, 204 |
+| POST | `/patients/{patient_id}/log-entries` | Write | 201. The body schema is chosen by `kind` |
+| GET | `/patients/{patient_id}/log-entries` | Read | Active entries. Filters `kind`, `at_from`, `at_to` (inclusive, timezone required), `limit` 1–200 (default 100), `offset` |
+| GET | `/patients/{patient_id}/log-entries/{entry_id}` | Read | One active entry, or 404 `log_entry_not_found` |
+| PATCH | `/patients/{patient_id}/log-entries/{entry_id}` | Write | Change `at` and individual `details` fields; `kind` never changes |
+| DELETE | `/patients/{patient_id}/log-entries/{entry_id}` | Write | Soft delete, 204 |
+
+Lists are sorted newest first (`measured_at` or `at` descending, then id
+descending, so the order is stable). A filter start after its end returns 422
+`invalid_range`; a filter without a timezone returns 422 `timezone_required`.
+
+**Read access** (`require_access("glucose")` and `require_access("logs")`):
+
+- the patient who owns the profile;
+- a parent with an active link and `full` visibility; legal-representative
+  consent is required when the profile has no account or its owner is a minor
+  (under 18, or no date of birth recorded). `alerts_only` parents are refused;
+- a **verified** doctor with an active link (never for a profile without an
+  account). Pending or rejected doctors are refused;
+- nobody else: admins, revoked links, deleted accounts, strangers (403).
+
+Every successful read by someone other than the owner writes a `medical.read`
+audit row (resource `glucose` or `logs`).
+
+**Write access** (`require_health_write`): create, change and delete are
+allowed only for
+
+- the patient who owns the profile; or
+- a parent with an active, consented, `full` link while the profile is a
+  **minor's** (under 18, or no date of birth recorded). This is how a parent
+  enters data for a young child.
+
+Doctors are always read-only. Admins, `alerts_only` parents, revoked links,
+deleted accounts and parents of an adult patient cannot write (403). The
+client never sends a user id, role or author: the author is the authenticated
+account.
+
+**Soft deletion.** DELETE sets `deleted_at` and `deleted_by_id`; the row is
+kept. A deleted record is hidden from every list and detail response, and a
+further GET, PATCH or DELETE returns 404. Rows are never physically deleted
+(foreign keys are `ON DELETE RESTRICT`).
+
+**Authors and timestamps.** `created_by_id` is the account that created the
+record (NULL for rows written before DIP-25), `updated_at` changes with every
+real change, and `deleted_at` / `deleted_by_id` are set together
+(`ck_*_deleted_pair`).
+
+**Revision history and transactions.** Every create, update and soft delete
+goes through `app/services/health_records.py`. In one database transaction it
+changes the record, appends a row to `health_record_revision` (operation,
+actor, full `before` and `after` snapshots of the record) and writes a
+metadata-only audit row: `health.reading_created`, `health.reading_updated`,
+`health.reading_deleted`, `health.log_created`, `health.log_updated` or
+`health.log_deleted`, with details `record_type`, `record_id`, `revision_id`
+and `relationship` (`self` or `parent`). If the revision or the audit row
+cannot be written, the whole change is rolled back. An update that changes
+nothing creates no revision and no audit row. `health_record_revision` is
+append-only (trigger `trg_health_record_revision_append_only`). Snapshots
+contain medical values: they are never returned by admin endpoints, audit
+rows or logs. The patient sees the `health.*` rows in `/me/access-history`.
+
+**Glucose units.** A reading is sent with `unit` `mmol/L` or `mg/dL` and is
+stored in mmol/L with two decimals (`value_mmol`, rounded half up). mg/dL is
+converted with 18.0182 mg/dL per mmol/L. Values outside 1.1–33.3 mmol/L
+(after conversion) are refused with 422 `glucose_out_of_range`. A value that
+is impossible in its stated unit but plausible in the other one is refused
+with 422 `likely_unit_mixup` (an mmol/L value of 40 or more that is in range
+as mg/dL, or an mg/dL value out of range that is in range as mmol/L). Tags:
+`fasting`, `before_meal`, `after_meal`, `bedtime`, `night`. Context flags:
+`stress`, `sport`, `sleep` (booleans). No classification, alert or
+notification is produced (DIP-26).
+
+**Idempotency (glucose readings only).** Each reading carries a client-made
+`client_uuid`, unique per profile. Resending the same `client_uuid` with the
+same value, tag, context and time returns the existing reading with 200. A
+different payload returns 409 `idempotency_conflict`; a `client_uuid` of a
+deleted reading returns 409 `reading_deleted`. Concurrent resends are handled
+by the unique constraint. Log entries have no idempotency key.
+
+**Log entry schemas.** `at` (ISO 8601 with a timezone) is required for every
+kind and is set by the client. Unknown fields are refused, numbers must be
+JSON numbers (never booleans or strings), text is trimmed and may not be
+empty, NaN and infinity are refused.
+
+| Kind | Required `details` | Optional `details` |
+| --- | --- | --- |
+| `meal` | `description` (text, ≤200), `carbs_g` (0–1000) | `calories_kcal` (0–10000), `protein_g`, `fat_g`, `fiber_g` (0–1000 each), `notes` (≤1000) |
+| `insulin` | `dose_units` (>0, ≤1000), `insulin_type` (`rapid_acting`, `short_acting`, `intermediate_acting`, `long_acting`, `ultra_long_acting`, `premixed`, `other`) | `insulin_name` (≤100), `notes` |
+| `activity` | `activity_type` (≤100), `duration_minutes` (whole number, 1–1440), `intensity` (`low`, `moderate`, `high`) | `notes` |
+| `symptom` | `name` (≤200), `severity` (`mild`, `moderate`, `severe`) | `duration_minutes` (1–1440), `notes` |
+| `medication` | `name` (≤200), `dose` (>0, ≤100000), `dose_unit` (free text, 1–20 characters) | `notes` |
+
+The insulin entry records the dose actually given. Nothing in the backend
+calculates, recommends, predicts or adjusts a dose, and symptoms are recorded
+without any inferred cause. Meals are recorded in carbohydrate grams only (no
+bread units). In a PATCH, `details` is merged into the stored details: a
+field set to `null` is removed (allowed only for optional fields) and the
+result is validated against the entry's kind. Entries written before DIP-25
+keep their free-text `value`, returned read-only as `legacy_value`.
+
+**Validation errors never echo values.** For these two routers a 422 caused by
+request validation has the form
+`{"detail": [{"loc": [...], "type": "<error code>", "ctx": {...}}]}`: the
+field location, Pydantic's machine-readable error code and, where useful, the
+schema limit (`gt`, `le`, `max_length`, allowed values). The submitted value
+is never included, unlike FastAPI's default response, which other endpoints
+keep (`app/api/safe_validation.py`). Domain errors keep the form
+`{"detail": {"code": ..., "message": ...}}`.
+
+**Requirement status of the limits.** The table separates documented
+requirements from the technical limits added during implementation. No
+technical limit is a clinical rule; each needs review before it is presented
+as one.
+
+| Rule | Status |
+| --- | --- |
+| Glucose tags (FR-02), context flags (FR-19), mmol/L or mg/dL units (FR-01) | Documented requirement |
+| Glucose range 1.1–33.3 mmol/L; probable unit mix-ups are not saved silently | Documented requirement (verification plan, data-quality checks) |
+| Unit mix-up heuristic (mmol/L ≥ 40 plausible as mg/dL, or mg/dL out of range plausible as mmol/L) | Technical rule; thresholds not clinically reviewed |
+| Meals in carbohydrate grams only | Approved product decision for DIP-25 (FR-03 also mentions bread units, which are not implemented) |
+| Insulin: actual dose only, no calculation | Approved product decision |
+| Insulin dose maximum 1000 units, no precision or step rule | Temporary technical limit; clinical maximum and precision unresolved |
+| Insulin type list | Temporary technical list; not from an approved requirement |
+| Medication `dose_unit` free text, dose maximum 100000 | Temporary technical limits; allowed units and maximum unresolved |
+| Meal limits (carbs, protein, fat, fiber 0–1000 g; calories 0–10000 kcal) | Temporary technical limits |
+| Activity and symptom duration 1–1440 minutes | Temporary technical limit (one day) |
+| Severity and intensity levels | Temporary technical lists |
+
+**Not implemented in DIP-25:** the insulin (bolus) calculator, AI and ML
+modules, reading classification and alerts (DIP-26), push notifications
+(FCM), CGM or meter synchronisation, and food photo recognition.
+
+## Data export format (version 1.3)
+
+`GET /api/v1/users/me/export` returns the signed-in user's own data as a JSON
+file with `"export_version": "1.3"`. Version 1.3 only adds data (DIP-25);
+every 1.2 field keeps its name and meaning. Version 1.2 added
+`patient_profile.display_name`. Claim codes and their hashes, password
+hashes, device tokens, invite codes and access tokens are never exported.
+Ordinary audit rows are exported as metadata only (`id`, `action`,
+`target_id`, `timestamp`), without details.
 
 - Rows that belong to a patient (glucose readings, log entries, risk
   predictions, care links) carry both `patient_id` and `profile_id`. **Both
@@ -103,6 +258,23 @@ Claim codes and their hashes are never exported.
   exporting user's id) for version 1.0 clients.
 - `patient_profile.id` is the profile id; `patient_profile.user_id` is the
   owner's account id.
+- *New in 1.3:* `glucose_readings` and `log_entries` add `created_by_id`,
+  `updated_at`, `deleted_at` and `deleted_by_id`. Soft-deleted records are
+  included and recognised by a non-null `deleted_at`. Both lists are sorted
+  by time.
+- *New in 1.3:* `health_record_revisions` lists every revision of the
+  profile's records, oldest first: `id`, `record_type`, `record_id`,
+  `profile_id`, `operation`, `actor_id`, `actor_relationship` (`self` or
+  `parent`, as recorded when the change was made), `before`, `after`, `at`.
+  The history of a soft-deleted record is included in full.
+
+**Scope.** The export contains only the exporting user's own profile.
+Revisions are selected by profile, never by actor: a parent's export does not
+contain the records of a child, or the revisions the parent wrote on the
+child's profile. Parents and doctors read a child's or patient's records only
+through the health data API above. A patient's export names the accounts
+that changed their records (`created_by_id`, `deleted_by_id`, `actor_id`),
+which are the same accounts already listed in their care links.
 
 ## Account deletion (migration `d9e4b7a2c6f8`)
 
@@ -120,7 +292,9 @@ Claim codes and their hashes are never exported.
 All of it happens in one transaction; on any error nothing changes.
 
 **What is kept.** The PatientProfile (same id) and every glucose reading, log
-entry, risk prediction, reminder, alert and alert delivery. Care-link rows are
+entry, health record revision, risk prediction, reminder, alert and alert
+delivery. Authorship (`created_by_id`, `deleted_by_id`, revision `actor_id`)
+keeps pointing to the anonymised account row. Care-link rows are
 kept (revoked links get `status = revoked` and `revoked_at`). Invite rows are
 kept (unused ones are expired). Every existing audit row is kept unchanged,
 including its `actor_id`.
@@ -135,7 +309,7 @@ placeholder form with `ck_user_deleted_has_no_credentials`.
 | `email` | `deleted-<id>@deleted.invalid` | Personal data; the original address can register again |
 | `password_hash` | NULL | Credential |
 | `language` | Reset to `ru` | Personal preference |
-| `id` | Kept | Referenced by audit_log, care_link, alert_delivery and patient_profile.created_by_id |
+| `id` | Kept | Referenced by audit_log, care_link, alert_delivery, patient_profile.created_by_id and the health-record author and revision columns |
 | `role` | Kept | Needed to read audit history; required by `ck_user_role` |
 | `doctor_verification_status` | Kept (doctors) | Required for doctors by `ck_user_doctor_verification_status`; records the last admin decision |
 | `created_at` | Kept | Technical account lifetime, needed to read audit history |

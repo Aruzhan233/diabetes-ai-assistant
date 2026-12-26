@@ -11,6 +11,7 @@ from app.models.audit_log import AuditLog
 from app.models.care_link import CareLink
 from app.models.device_token import DeviceToken
 from app.models.glucose_reading import GlucoseReading
+from app.models.health_record_revision import HealthRecordRevision
 from app.models.invite_code import InviteCode
 from app.models.log_entry import LogEntry
 from app.models.reminder import Reminder
@@ -33,11 +34,32 @@ def _json_value(value: Any) -> Any:
     return value
 
 
+EXPORT_VERSION = "1.3"
+
 # Export 1.1: rows owned by a patient carry "patient_id" (kept for clients of
 # export 1.0) and "profile_id". Both hold the PatientProfile id, read from the
 # row's profile_id column. Export 1.2 adds patient_profile.display_name
 # (Stage 6). Claim codes and their hashes are never exported.
+#
+# Export 1.3 (DIP-25) only adds data; every 1.2 field keeps its name and
+# meaning:
+# - glucose_readings and log_entries add created_by_id, updated_at,
+#   deleted_at and deleted_by_id. Soft-deleted records are included (they
+#   always were) and are recognised by a non-null deleted_at.
+# - health_record_revisions (new): every revision of the profile's own
+#   records, with the full before/after snapshots, actor_id and the actor's
+#   relationship recorded at write time ("self" or "parent").
+# Revisions are selected by the exporting user's own profile only, never by
+# actor: a parent's export does not contain revisions they wrote on a
+# child's profile.
 _EXPORT_FIELD_SOURCES = {"patient_id": "profile_id"}
+
+_HEALTH_METADATA = ("created_by_id", "updated_at", "deleted_at", "deleted_by_id")
+_HEALTH_AUDIT_ACTIONS = tuple(
+    f"health.{noun}_{verb}"
+    for noun in ("reading", "log")
+    for verb in ("created", "updated", "deleted")
+)
 
 
 def _record(record: Any, fields: tuple[str, ...]) -> dict[str, Any]:
@@ -65,11 +87,33 @@ def export_user_data(db: Session, user: User) -> dict[str, Any]:
     )
 
     glucose_readings = db.scalars(
-        select(GlucoseReading).where(owns_record(GlucoseReading.profile_id))
+        select(GlucoseReading)
+        .where(owns_record(GlucoseReading.profile_id))
+        .order_by(GlucoseReading.measured_at, GlucoseReading.id)
     ).all()
     log_entries = db.scalars(
-        select(LogEntry).where(owns_record(LogEntry.profile_id))
+        select(LogEntry)
+        .where(owns_record(LogEntry.profile_id))
+        .order_by(LogEntry.at, LogEntry.id)
     ).all()
+    revisions = db.scalars(
+        select(HealthRecordRevision)
+        .where(owns_record(HealthRecordRevision.profile_id))
+        .order_by(HealthRecordRevision.at, HealthRecordRevision.id)
+    ).all()
+    # The relationship of each revision's actor, as recorded at write time in
+    # the revision's metadata-only audit row (details.revision_id).
+    revision_relationships = {
+        str((row.details or {}).get("revision_id")): (row.details or {}).get(
+            "relationship"
+        )
+        for row in db.scalars(
+            select(AuditLog).where(
+                owns_record(AuditLog.target_id),
+                AuditLog.action.in_(_HEALTH_AUDIT_ACTIONS),
+            )
+        )
+    }
     risk_predictions = db.scalars(
         select(RiskPrediction).where(owns_record(RiskPrediction.profile_id))
     ).all()
@@ -103,7 +147,7 @@ def export_user_data(db: Session, user: User) -> dict[str, Any]:
     audit_logs = db.scalars(select(AuditLog).where(AuditLog.actor_id == user_id)).all()
 
     return {
-        "export_version": "1.2",
+        "export_version": EXPORT_VERSION,
         "exported_at": datetime.now(UTC).isoformat(),
         "user": {
             "id": str(user.id),
@@ -148,6 +192,7 @@ def export_user_data(db: Session, user: User) -> dict[str, Any]:
                     "level",
                     "measured_at",
                     "created_at",
+                    *_HEALTH_METADATA,
                 ),
             )
             for row in glucose_readings
@@ -164,9 +209,28 @@ def export_user_data(db: Session, user: User) -> dict[str, Any]:
                     "details",
                     "at",
                     "created_at",
+                    *_HEALTH_METADATA,
                 ),
             )
             for row in log_entries
+        ],
+        "health_record_revisions": [
+            {
+                **_record(
+                    row,
+                    (
+                        "id",
+                        "record_type",
+                        "record_id",
+                        "profile_id",
+                        "operation",
+                        "actor_id",
+                    ),
+                ),
+                "actor_relationship": revision_relationships.get(str(row.id)),
+                **_record(row, ("before", "after", "at")),
+            }
+            for row in revisions
         ],
         "risk_predictions": [
             _record(
