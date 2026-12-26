@@ -75,8 +75,8 @@ The two-week sprint plan from pre-defense 1 was replaced by the YouTrack tasks D
 | DIP-34 | AI coach safety skeleton | Aruzhan | Not merged yet |
 | DIP-20 | Progress report for the supervisor | Aruzhan | See YouTrack |
 | DIP-21 | README and synchronisation of the documents | Ainur | In review |
-| DIP-28 | Mobile app: sign-in, onboarding, home, settings, emergency screen | Ainur | In review |
-| DIP-29 | Mobile app: diary, trends, access and consent | Ainur | In review |
+| DIP-28 | Mobile app: sign-in, onboarding, home, settings, emergency screen | Ainur | Merged |
+| DIP-29 | Mobile app: diary, trends, access and consent | Ainur | Merged |
 | DIP-27 | Weekly doctor report and bolus calculator | Ainur | Planned |
 | DIP-30 | Parent view and push notifications | Ainur | Planned; push needs DIP-26 |
 | DIP-31 | Client tests, end-to-end scenarios, usability check | Ainur | Unit and widget tests exist; the rest is planned |
