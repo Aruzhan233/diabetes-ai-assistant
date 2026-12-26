@@ -4,7 +4,7 @@ The prototype shows how patients, parents and doctors will use the system in the
 
 **Clickable prototype:** https://claude.ai/artifact/AUx1JR9D9qqHJNZmxKYogT
 
-**Screens in the repository:** prototype/ folder (PNG exports of every screen).
+**Implementation:** the patient screens are built in Flutter in `mobile/` (DIP-28, DIP-29), with the updated team design of December 2026. The prototype below shows the design of pre-defense 1.
 
 All names, readings and dates on the screens are invented demo data. The prototype is in English for review; the final interface will be in Kazakh and Russian (FR-20).
 
@@ -70,6 +70,8 @@ The doctor panel follows the report content asked for by the general practitione
 The screens exchange JSON with the REST API (Figure 3). Table 2 gives examples for scenario S2.
 
 *Table 2 – Example requests and data for scenario S2*
+
+The table shows the design of pre-defense 1. The implemented address is `POST /api/v1/patients/{profile_id}/readings`; symptoms are separate log entries, and the level and alert fields are planned (DIP-26). The current API is described in [backend_auth.md](backend_auth.md).
 
 | Step | Request / message | Response / content |
 | --- | --- | --- |

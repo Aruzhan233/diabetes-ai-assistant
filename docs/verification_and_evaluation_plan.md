@@ -1,6 +1,6 @@
 # Verification and Evaluation Plan
 
-The system is verified against its requirements with automated and manual tests, and its AI modules are evaluated against simple baselines on defined data and metrics. No experiments have been run yet; this section is the plan for pre-defense 1.
+The system is verified against its requirements with automated and manual tests, and its AI modules are evaluated against simple baselines on defined data and metrics. The plan was written for pre-defense 1 and updated for pre-defense 2. Section 2.6 shows which tests exist now. No AI experiments have been run yet.
 
 ## 1. Approach
 
@@ -80,6 +80,19 @@ Each Must requirement (functional and non-functional) is linked to at least one 
 | NFR-12 Portability | Manual check on Android, iOS, Chrome and Safari |
 | Functional requirements (glucose log, alerts, parent mode, doctor access, reports) | E2E-1 to E2E-6 |
 
+### 2.6 Status for pre-defense 2 (26 December 2026)
+
+| Test level | Status | Where |
+| --- | --- | --- |
+| Backend unit, API, integration and access control tests | Run in CI on PostgreSQL 16, with a coverage report | backend/tests/ |
+| Mobile unit and widget tests: classification limits, unit mix-up, offline queue, session, emergency screen without internet, trends, diary request format | Run in CI | mobile/test/ |
+| Data quality tests (2.3): range, unit mix-up, duplicates | Done in the API and in the mobile app | backend/tests/, mobile/test/ |
+| Data quality tests (2.3): too few or outdated readings for the risk model | Planned with the risk model (DIP-32) | — |
+| Alert delivery tests (2.4) | On-device emergency screen tested; push delivery planned (DIP-26, DIP-30) | mobile/test/ |
+| End-to-end scenarios E2E-1 to E2E-4 | Planned (DIP-31); E2E-3 needs the alert engine, E2E-4 needs the doctor panel | — |
+| Usability test, load test | Planned | — |
+| Secret scanning | Runs in CI | .github/workflows/ci.yml |
+
 ## 3. Evaluation of the AI modules
 
 ### 3.1 Hypoglycemia risk model (main research component)
@@ -92,7 +105,7 @@ Each Must requirement (functional and non-functional) is linked to at least one 
 
 **Research question.** Can a gradient-boosting model that uses only sparse self-monitoring data (4–7 meter readings per day, carbohydrates, insulin, activity) predict nocturnal hypoglycemia better than a simple rule, without more false alarms? How much accuracy is lost compared with the same model on dense CGM data?
 
-**Data.** The model is evaluated on the CITY dataset (CGM Intervention in Teens and Young Adults with T1D) from the Jaeb Center for Health Research. CITY is a randomized trial with 153 participants aged 14–24 with type 1 diabetes, followed for 26 weeks with Dexcom G5 CGM [5]. It was chosen because its participants are close to our target users. The public de-identified data is used under the data provider's terms. No real patient data from this project is used without informed consent.
+**Data.** The model is evaluated on the CITY dataset (CGM Intervention in Teens and Young Adults with T1D) from the Jaeb Center for Health Research. CITY is a randomized trial with 153 participants aged 14–24 with type 1 diabetes, followed for 26 weeks with Dexcom G5 CGM [5]. It was chosen because its participants are close to our target users. The public de-identified data is used under the data provider's terms. CITY is the main dataset. If access is late or refused, synthetic data from the simglucose simulator is the fallback; results on synthetic data are reported separately and named as a limitation. No real patient data from this project is used without informed consent.
 
 **Simulating sparse meter data.** This step makes the evaluation match how the app is really used.
 
@@ -200,7 +213,7 @@ The general practitioner agreed to be contacted again with mockups and report ex
 
 ## 5. Data and ethics
 
-- No real patient data is used without informed consent. The risk model is evaluated on the public de-identified CITY dataset, used under the data provider's terms. Trend analysis is tested on synthetic scenarios.
+- No real patient data is used without informed consent. The risk model is evaluated on the public de-identified CITY dataset, used under the data provider's terms, with synthetic simglucose data as the fallback. Trend analysis is tested on synthetic scenarios.
 
 - Datasets with access restrictions are not stored in the project repository. Only download instructions and processing scripts are kept there.
 
