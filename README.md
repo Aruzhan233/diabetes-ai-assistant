@@ -26,22 +26,24 @@
 12. [Repository structure](#repository-structure)
 13. [Documentation](#documentation)
 14. [Team](#team)
-15. [Project management](#project-management)
-16. [Timeline](#timeline)
+15. [Use of AI](#use-of-ai)
+16. [Project management](#project-management)
+17. [Timeline](#timeline)
 
 ---
 
 ## Project status
 
-**Current milestone:** working towards pre-defense 2 (the first pre-defense took place on 24 Oct 2026).
+**Current milestone:** pre-defense 2, status on 26 Dec 2026 (the first pre-defense took place on 24 Oct 2026). Tasks are tracked in [YouTrack, project DIP](https://diabetes-ai-diploma.youtrack.cloud/projects/DIP).
 
 | Area | Status |
 |---|---|
 | Research and design documents | Done: proposal, evidence of relevance, literature review, system and technology comparisons, requirements, architecture, UX prototype, verification plan |
-| Backend (FastAPI) | Architecture stages 0–6 complete: accounts, roles, doctor verification, consent and sharing, audit log, data export, account deletion (stages 0–4, commit `513132f`), child profiles managed by parents (stage 5) and patient account claiming (stage 6) — YouTrack DIP-24. Health data API (glucose readings, five log entry categories, revision history, export 1.3) implemented on branch `feature/dip-25-health-data-api`, not yet merged — YouTrack DIP-25. Database migration head `b6d2f8a1c9e4` |
-| Patient and parent mobile app (Flutter) | Planned; no application code in this repository yet (`mobile/` is a placeholder) |
-| Doctor panel (web) | Planned; not started |
-| AI modules (risk model, trends, AI coach) | Planned; `ml/` and `backend/app/ai/` are placeholders |
+| Backend (FastAPI) | Architecture stages 0–6 complete: accounts, roles, doctor verification, consent and sharing, audit log, data export, account deletion (stages 0–4, commit `513132f`), child profiles managed by parents (stage 5) and patient account claiming (stage 6) — YouTrack DIP-24. Health data API (glucose readings, five log entry categories, revision history, export 1.3) implemented and merged (PR #19) — YouTrack DIP-25. Database migration head `b6d2f8a1c9e4` |
+| Patient mobile app (Flutter) | Implemented in [`mobile/`](mobile): sign-in, onboarding, glucose entry with an offline queue, on-device emergency screen, diary, trends, access and consent, settings — YouTrack DIP-28 and DIP-29. Token refresh and push alerts wait for the backend |
+| Parent view (Flutter) | Planned — YouTrack DIP-30. A parent can register and sign in, but sees a placeholder |
+| Doctor panel (Flutter Web) | Planned — YouTrack DIP-33 |
+| AI modules (risk model, AI coach) | Planned — YouTrack DIP-32 and DIP-34; `ml/` and `backend/app/ai/` are placeholders |
 
 ---
 
@@ -64,7 +66,7 @@ DiaDos helps people with diabetes, their parents and their doctors manage everyd
 |---|---|---|
 | Patient mobile app | Patients | Flutter |
 | Parent mobile app | Parents | Flutter |
-| Doctor panel | Doctors | Separate web interface (technology not yet decided) |
+| Doctor panel | Doctors | Flutter Web, shared code with the mobile app |
 | REST API | All clients | FastAPI (Python) |
 
 **Out of scope for the MVP:** synchronisation with glucometers and continuous glucose monitors (manual entry stays in scope), insulin dose calculation changes, gestational and other specific forms of diabetes.
@@ -73,9 +75,9 @@ DiaDos helps people with diabetes, their parents and their doctors manage everyd
 
 ## Feature status
 
-Status values: **Implemented** (in the backend, covered by automated tests), **In progress** (current task, not yet implemented), **Planned MVP** (required for the MVP, not started), **Future** (after the MVP or conditional). Requirement IDs refer to [`docs/requirements_specification.md`](docs/requirements_specification.md).
+Status values: **Implemented** (covered by automated tests), **In progress** (current task, not yet implemented), **Planned MVP** (required for the MVP, not started), **Future** (after the MVP or conditional). Requirement IDs refer to [`docs/requirements_specification.md`](docs/requirements_specification.md).
 
-"Implemented" refers to the backend API. The mobile apps and the doctor panel that will use these endpoints are not built yet.
+"Implemented" refers to the backend API unless the row names the mobile app. The parent view and the doctor panel are not built yet.
 
 | Feature | Requirements | Status |
 |---|---|---|
@@ -93,17 +95,21 @@ Status values: **Implemented** (in the backend, covered by automated tests), **I
 | Child profiles without an account, created and managed by a parent; several children per parent; relationship and consent status for each child | FR-10 | Implemented (stage 5) |
 | Data entry by a parent for a minor child (consented, full-visibility link) | FR-10 | Implemented (DIP-25, backend API) |
 | Patient account claiming: a child registers their own account with a one-time code from a parent and takes over the profile the parent created; a minor cannot remove their last guardian | FR-10 | Implemented (stage 6) |
-| Patient and parent mobile app (Flutter) | FR-01–FR-10, NFR-10 | Planned MVP |
+| Patient mobile app: sign-in, onboarding, home, settings, data export and account deletion | FR-01, FR-06, FR-21 | Implemented (mobile app, DIP-28) |
+| Mobile glucose entry with tags and context, unit mix-up question, offline queue by `client_uuid`; meals, insulin, medication, activity and symptoms (online only) | FR-02, FR-03, FR-19 | Implemented (mobile app, DIP-28 and DIP-29) |
+| Mobile access and consent: invite codes, parent visibility, revoke, access history | FR-08, FR-09 | Implemented (mobile app, DIP-29); visibility can be changed only after the invite is used |
 | Manual glucose entry with tags and context (mmol/L or mg/dL, range and unit mix-up checks, offline resend safety); meal, insulin, medication, activity and symptom log; soft delete and revision history | FR-02, FR-03, FR-19 | Implemented (DIP-25, backend API; meals in carbohydrate grams only, no bread units) |
-| Reading classification by thresholds; personal thresholds and quiet hours | FR-04, FR-06 | Planned MVP (thresholds and quiet hours are already stored in the profile) |
-| Critical alerts: push to patient and linked parents, on-device emergency screen | FR-05, FR-07, NFR-08 | Planned MVP |
+| Reading classification by thresholds; personal thresholds and quiet hours | FR-04, FR-06 | Classification and settings: implemented (mobile app). Server-side classification and quiet hours for alerts: planned MVP (DIP-26) |
+| On-device emergency screen below 3.0 mmol/L, without internet | FR-07 | Implemented (mobile app, DIP-28); wording awaits review by a doctor |
+| Critical alerts: push to patient and linked parents | FR-05, NFR-08 | Planned MVP (DIP-26, DIP-30) |
 | Parent view of a child's readings, alerts and last sync time | FR-10 | Planned MVP |
 | Doctor panel with a weekly report and a statement that the doctor does not monitor in real time | FR-11, FR-12 | Planned MVP |
-| Trend analysis: time in range, averages by time of day, repeated lows and highs | FR-16 | Planned MVP |
+| Trends: chart for 1, 7 and 30 days, share of readings in range, average, minimum, maximum, averages by measurement tag | FR-16 | Implemented (mobile app, DIP-29) |
+| Pattern detection: repeated lows and highs in the same context | FR-16 | Planned MVP (DIP-27) |
 | Reminders for measurements, medication and meals | FR-18 | Planned MVP (database table exists, no API yet) |
 | Night-time hypoglycaemia risk at bedtime with plain-language reasons (SHAP) | FR-14, FR-15 | Planned MVP |
 | AI coach with guideline retrieval and safety restrictions | FR-17, NFR-07 | Planned MVP |
-| Kazakh and Russian interface | FR-20 | Planned MVP |
+| Kazakh and Russian interface (English is also available) | FR-20 | Implemented (patient app) |
 | HTTPS-only deployment | NFR-01 | Planned MVP |
 | Performance and usability targets | NFR-09, NFR-10 | Planned MVP |
 | Meal bolus calculator | FR-13 | Under review (Should; depends on endocrinologist review) |
@@ -116,8 +122,8 @@ Status values: **Implemented** (in the backend, covered by automated tests), **I
 ## Architecture
 
 ```
-  Patient app (Flutter)   Parent app (Flutter)     Doctor panel (web)
-       [planned]               [planned]               [planned]
+  Patient app (Flutter)   Parent view (Flutter)  Doctor panel (Flutter Web)
+        [built]                [planned]               [planned]
             \                     |                      /
              \________  HTTPS / REST API (JSON)  _______/
                                   |
@@ -137,7 +143,7 @@ Status values: **Implemented** (in the backend, covered by automated tests), **I
               └────────────────────┘  └────────────────────────┘
 ```
 
-Critical low-glucose alerts are also generated on the device so they appear without internet access (planned, FR-07).
+Critical low-glucose alerts are also generated on the device, so they appear without internet access (built, FR-07).
 
 Detailed diagrams (system context, use cases, components, data model, critical-low sequence) are in [`docs/architecture.md`](docs/architecture.md). PlantUML sources are in [`diagrams/`](diagrams), and the deployment diagram is [`diagrams/deployment-architecture.mmd`](diagrams/deployment-architecture.mmd).
 
@@ -152,11 +158,13 @@ Detailed diagrams (system context, use cases, components, data model, critical-l
 | Authentication | JWT (HS256, python-jose), bcrypt password hashing (passlib) | In use |
 | Testing and quality | pytest, pytest-cov, FastAPI TestClient (httpx), Ruff | In use |
 | Infrastructure | Docker, Docker Compose, GitHub Actions, Gitleaks | In use |
-| Patient and parent apps | Flutter (Android, iOS), flutter_test | Planned |
-| Doctor panel | Web interface (technology to be decided) | Planned |
+| Patient app | Flutter (Android, iOS), flutter_test; `http`, `flutter_secure_storage` (encrypted token and offline queue) | In use |
+| Parent view | Flutter, same app | Planned |
+| Doctor panel | Flutter Web | Planned |
 | Push notifications | Firebase Cloud Messaging and local notifications on the device | Planned |
 | AI / ML | Python, pandas, scikit-learn, XGBoost / LightGBM, SHAP | Planned |
-| AI coach | LLM with a system prompt, input and output filters, retrieval from guideline documents | Planned |
+| AI coach | LLM with a system prompt, input and output filters, retrieval from guideline documents (local file index, [AD-8](docs/architecture.md#1-architectural-overview)) | Planned |
+| Scheduled jobs | APScheduler in a separate process ([AD-9](docs/architecture.md#1-architectural-overview)) | Planned |
 | Load testing | Locust or k6 | Planned |
 | Project management | YouTrack (project `DIP`), GitHub pull requests | In use |
 
@@ -253,11 +261,28 @@ There are no endpoints yet for alerts, reminders, reports, risk predictions or t
 
 ## Getting started
 
+### Quick start
+
+The goal is a running backend in 10 minutes or less on a computer that already has Git and Docker. The time depends mostly on downloading the images. On macOS or Linux:
+
+```bash
+git clone https://github.com/Aruzhan233/diabetes-ai-assistant.git
+cd diabetes-ai-assistant
+cp .env.example .env
+# Set POSTGRES_PASSWORD, the same password in TEST_DATABASE_URL, and JWT_SECRET_KEY (see step 1)
+docker compose up -d --build
+docker compose exec backend alembic upgrade head
+curl http://localhost:8000/health
+```
+
+The last command prints `{"status":"ok"}`. The steps below explain each command. To run the mobile app, see [step 7](#7-run-the-mobile-app).
+
 ### Prerequisites
 
-- Docker with Docker Compose
-- Python 3.12 (for migrations, tests and linting on the host)
 - Git
+- Docker with Docker Compose
+- For tests and linting on the host: Python 3.12
+- For the mobile app: Flutter (stable channel) and Xcode with an iOS simulator, or Android Studio with an emulator
 
 ### 1. Configure the environment
 
@@ -315,6 +340,18 @@ pip install -r backend/requirements-dev.txt
 - <http://localhost:8000/health/db> returns `{"status": "connected", ...}`
 - <http://localhost:8000/docs> shows the interactive API documentation
 
+### 7. Run the mobile app
+
+Start an iOS simulator or an Android emulator, then:
+
+```bash
+cd mobile
+flutter pub get
+flutter run
+```
+
+The app finds the local backend by itself on a simulator or an emulator. For a real phone, pass the address of your computer: `flutter run --dart-define=API_BASE_URL=http://192.168.1.10:8000`. More details are in [`mobile/README.md`](mobile/README.md).
+
 ---
 
 ## Testing and quality checks
@@ -341,13 +378,21 @@ ruff format --check backend
 cd backend && alembic check
 ```
 
+Mobile app (no backend needed):
+
+```bash
+cd mobile
+flutter analyze
+flutter test
+```
+
 **Continuous integration** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs on pushes to `main` and `feature/**` branches and on pull requests to `main`:
 
 1. Ruff lint and format check
 2. Backend tests on a PostgreSQL 16 service: `alembic upgrade head`, `alembic check`, then pytest with a coverage report
 3. Gitleaks secret scan of the full history
 4. Backend Docker image build
-5. Flutter analyze and tests (skipped until `mobile/pubspec.yaml` exists)
+5. Flutter analyze and tests
 
 ---
 
@@ -364,6 +409,8 @@ cd backend && alembic check
 | **Explainability** | SHAP: the main factors behind each prediction |
 | **Data split** | By patient (no participant appears in both train and test) |
 | **Main metrics** | Recall, false alarms per patient-night, precision, AUPRC, Brier score, with 95% confidence intervals |
+
+CITY is the main dataset. If access to it is late or refused, synthetic data from **simglucose** is the fallback, and this is reported as a limitation.
 
 Full plan: [`docs/verification_and_evaluation_plan.md`](docs/verification_and_evaluation_plan.md). The CITY dataset is not stored in this repository; only download instructions and processing scripts will be kept here.
 
@@ -388,13 +435,13 @@ The 3.9 and 3.0 mmol/L warning levels were confirmed by a general practitioner i
 - **AI coach restrictions:** no insulin dosages, no diagnoses, no advice to stop or change treatment. Requests on these topics are refused and redirected to the care team.
 - **No dose calculation in the health log:** an insulin entry records the dose actually given; the backend never calculates, recommends or adjusts a dose, and never infers a cause for a symptom.
 - **Data quality:** glucose values outside 1.1–33.3 mmol/L and probable unit mix-ups are refused by the API (implemented); validation errors never repeat the submitted medical values; with too few or outdated readings, risk is shown as "Not enough data", never as low risk.
-- **Offline alerts:** critical alerts are generated on the device and shown immediately, even without internet.
+- **Offline alerts:** the emergency screen is generated on the device and shown immediately, even without internet (implemented in the mobile app). Personal thresholds cannot switch it off.
 - **Access control:** role-based access checked on every request; the patient grants and revokes parent and doctor access; doctors must be verified; every access and sharing change is recorded in an append-only audit log.
 - **Minors:** parent access to a minor's data requires recorded legal-representative consent. A minor patient cannot remove their last guardian, only switch them to alerts only (product safety policy pending supervisor, medical and legal review).
 - **Data retention:** deleting an account keeps the medical history and anonymises the login account. Permanent erasure of medical history is not implemented and requires a legal review first.
 - **Data protection:** passwords are stored only as bcrypt hashes; no secrets or real patient data are stored in the repository, and CI scans for leaked secrets. HTTPS is required for deployment.
 
-Items in this list that depend on the mobile app, the alert engine or the AI modules describe the planned design; see [Feature status](#feature-status).
+Items in this list that depend on the alert engine or the AI modules describe the planned design; see [Feature status](#feature-status).
 
 ---
 
@@ -402,12 +449,15 @@ Items in this list that depend on the mobile app, the alert engine or the AI mod
 
 - HTTPS is not configured in local development; it is required for deployment (NFR-01).
 - There is no rate limiting on login, on registration with a claim code or on the password confirmation for account deletion. Claim codes are 256-bit random values, so guessing one is not feasible, but requests are not throttled.
-- No alert sending exists yet. The recipient rules are implemented (`app/services/alert_routing.py`); any future sender must use them.
+- There is no token refresh endpoint. After 30 minutes the mobile app asks the user to sign in again; entering glucose readings and the emergency screen keep working.
+- No alert sending exists yet. The emergency screen therefore always says that the parent has not been notified. The recipient rules are implemented (`app/services/alert_routing.py`); any future sender must use them.
 - Backend dependencies are not pinned to exact versions.
 - A profile without an account (created by a parent, or guardian-managed after a minor deleted their account) cannot get a second parent or a doctor until the child claims it, and its only guardian cannot delete their account until another guardian is linked.
 - An adult's profile left after account deletion has no guardian, so it cannot be claimed.
 - Several health-log limits are temporary technical limits, not clinical rules: insulin dose maximum and precision, the insulin type list, medication dose units and maximum, meal and activity limits, and the unit mix-up thresholds. They await review by a doctor; see [`docs/backend_auth.md`](docs/backend_auth.md).
 - Meals are recorded in carbohydrate grams only; bread units (FR-03) are not implemented.
+- In the mobile app only glucose readings work offline. Log entries have no `client_uuid`, so a repeated send could store a dose twice.
+- The Kazakh texts and the medical wording of the mobile app have not been reviewed by a doctor yet.
 
 ---
 
@@ -428,7 +478,10 @@ Items in this list that depend on the mobile app, the alert engine or the AI mod
 │   ├── Dockerfile
 │   ├── main.py
 │   └── requirements*.txt
-├── mobile/                    # Flutter app for patients and parents (placeholder, planned)
+├── mobile/                    # Flutter app
+│   ├── lib/                   # core, domain, state, screens, widgets, l10n (RU, KK, EN)
+│   ├── test/                  # flutter_test suites
+│   └── android/, ios/         # Platform projects
 ├── ml/                        # Offline ML pipeline: data, src, models, results, tests (placeholders, planned)
 ├── docs/                      # Project documents and architecture figures
 ├── diagrams/                  # PlantUML and Mermaid diagram sources
@@ -454,6 +507,7 @@ Items in this list that depend on the mobile app, the alert engine or the AI mod
 | [Architecture](docs/architecture.md) | Components, data model, PatientProfile refactoring status, key scenarios (Figures 1–5) |
 | [Backend authentication and roles](docs/backend_auth.md) | Roles, doctor verification, admin bootstrap, profile identity, health data API, export format, account deletion, child profiles, account claiming |
 | [UX prototype](docs/ux_prototype.md) | Screens and user flows |
+| [Mobile app](mobile/README.md) | First run, structure, safety rules, what waits for the backend |
 | [Verification and evaluation plan](docs/verification_and_evaluation_plan.md) | Tests, E2E scenarios, AI evaluation |
 | [Project management and risks](docs/project_management_and_risks.md) | Workflow, milestones, dependencies, risks |
 
@@ -461,19 +515,35 @@ Items in this list that depend on the mobile app, the alert engine or the AI mod
 
 ## Team
 
-| | Aruzhan Toktarbek | Ainur Boranova |
+| | Aruzhan Toktarbekova | Ainur Boranova |
 |---|---|---|
-| **Implementation** | Backend and REST API (FastAPI, PostgreSQL, migrations, authentication, roles, consent and sharing, audit log), Docker and CI | Patient and parent mobile app (Flutter) |
-
-Responsibility for the doctor panel and for the AI modules is to be confirmed.
+| **Area** | Backend, data and AI | Client applications, reports, testing and documentation |
+| **Implementation** | Backend and REST API (FastAPI, PostgreSQL, migrations, authentication, roles, consent and sharing, audit log, health log), alert engine, Docker and CI, risk model, AI coach | Flutter mobile app for patients and parents, doctor panel (Flutter Web), weekly doctor report, trends and bolus calculator (API and UI) |
+| **Other** | Supervisor progress report | Client tests, end-to-end scenarios, usability check, README and project documents |
+| **YouTrack tasks** | DIP-20, DIP-22 – DIP-26, DIP-32, DIP-34 | DIP-21, DIP-27 – DIP-31, DIP-33 |
 
 **Academic supervisor:** Altynbek Seitenov
 
 ---
 
+## Use of AI
+
+AI is part of the product (see [AI methodology](#ai-methodology-research-component)), and AI assistants were also used as tools during development. This section describes the second use.
+
+| Work | Tool | How it was used | How it was checked |
+|---|---|---|---|
+| Mobile app (DIP-28, DIP-29) | Claude (Anthropic) | Drafting the Flutter code, translations and tests from the YouTrack acceptance criteria, the backend code and the team design | `flutter analyze`, `flutter test`, a run on the iOS simulator against the local backend, CI, pull request review |
+| README and project documents (DIP-21) | Claude (Anthropic) | Finding differences between the documents, YouTrack and the code; drafting the updates | Read by the author, pull request review |
+
+Rules:
+
+- The author of a pull request is responsible for its content, whatever tool was used, and must be able to explain it.
+- Clinical thresholds come from the ADA Standards of Care, not from an AI assistant.
+- No passwords, keys or real patient data are given to AI assistants.
+
 ## Project management
 
-- Tasks are tracked in YouTrack (project `DIP`). Every task has one assignee.
+- Tasks are tracked in [YouTrack, project DIP](https://diabetes-ai-diploma.youtrack.cloud/projects/DIP). Every task has one assignee.
 - Work happens in task branches named after the YouTrack task, and reaches `main` through a reviewed pull request that references the task.
 - Commit messages start with the task ID, for example `DIP-11: Add existing systems comparison`.
 - Details: [`docs/project_management_and_risks.md`](docs/project_management_and_risks.md).
@@ -487,7 +557,7 @@ Responsibility for the doctor panel and for the AI modules is to be confirmed.
 | 12 Oct 2026 | Draft shown to the academic supervisor |
 | 22 Oct 2026 | Meeting with the academic supervisor |
 | 24 Oct 2026 | First pre-defense before the committee |
-| Dec 2026 | Backend architecture stages 0–4 completed |
+| Dec 2026 | Backend architecture stages 0–6 and the health data API completed; first version of the patient app |
 | To be confirmed | Pre-defense 2: core platform (authentication, roles and consent, logging, charts, alerts, parent mode, doctor access, audit log), tests in CI, risk model baselines |
 | To be confirmed | Final pre-defense: AI modules integrated, full verification and evaluation |
 | To be confirmed | Final defense |
