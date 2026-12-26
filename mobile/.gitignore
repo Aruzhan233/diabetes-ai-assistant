@@ -1,0 +1,12 @@
+.dart_tool/
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+build/
+coverage/
+*.iml
+.idea/
+.DS_Store
+
+# Generated from lib/l10n/*.arb by "flutter pub get"
+lib/l10n/app_localizations*.dart
