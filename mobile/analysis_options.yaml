@@ -1,0 +1,11 @@
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  exclude:
+    - build/**
+    - android/**
+    - ios/**
+  errors:
+    # Flutter 3.47+ moves Material to the separate material_ui package, and the
+    # generated translations still use the old one. Remove after migrating.
+    deprecated_member_use: ignore
