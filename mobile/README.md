@@ -1,6 +1,7 @@
 # DiaDos mobile app
 
-Flutter app for patients and parents (Android, iOS). This part covers DIP-28.
+Flutter app for patients and parents (Android, iOS). It covers DIP-28 and the
+patient part of DIP-29.
 
 ## First run
 
@@ -23,9 +24,9 @@ flutter run --dart-define=API_BASE_URL=http://192.168.1.10:8000
 
 | Folder | Content |
 |---|---|
-| `lib/domain/` | Units, input checks, classification, models. No Flutter code |
+| `lib/domain/` | Units, input checks, classification, trends, models. No Flutter code |
 | `lib/core/` | API client, encrypted storage, theme, backend address |
-| `lib/state/` | `SessionController` (account, profile, language), `ReadingsController` (readings and offline queue) |
+| `lib/state/` | `SessionController` (account, profile, language), `ReadingsController` (readings and offline queue), `LogController` (meals, insulin and other entries, online only) |
 | `lib/screens/` | One file per screen |
 | `lib/l10n/` | Translations: `app_ru.arb` (template), `app_kk.arb`, `app_en.arb` |
 
@@ -46,3 +47,7 @@ flutter run --dart-define=API_BASE_URL=http://192.168.1.10:8000
 - **DIP-26:** the emergency screen always says that the parent has not been
   notified.
 - **DIP-32:** the risk card always shows "Not enough data".
+- **DIP-24:** an invitation always gives full access, so the patient limits a
+  parent after the code has been used. Links have no names, so the app shows
+  only the role.
+- **DIP-34:** the coach tab is a placeholder without answers.

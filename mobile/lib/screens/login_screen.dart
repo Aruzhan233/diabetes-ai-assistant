@@ -6,6 +6,7 @@ import '../l10n/app_localizations.dart';
 import '../state/app_scope.dart';
 import '../widgets/account_fields.dart';
 import '../widgets/common.dart';
+import '../widgets/drop_logo.dart';
 import 'register_screen.dart';
 
 /// First screen for a signed-out user. With [email] it is opened on top of the
@@ -73,8 +74,11 @@ class _LoginScreenState extends State<LoginScreen> {
                 const LanguageChoice(),
                 const SizedBox(height: 20),
               ],
+              const Center(child: DropLogo(size: 84)),
+              const SizedBox(height: 14),
               Text(
                 l10n.loginSubtitle,
+                textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.titleLarge,
               ),
               const SizedBox(height: 20),

@@ -5,14 +5,17 @@ import 'package:flutter/services.dart';
 
 import '../core/theme.dart';
 import '../domain/glucose.dart';
+import '../domain/health_log.dart';
 import '../domain/models.dart';
 import '../l10n/app_localizations.dart';
 import '../state/app_scope.dart';
 import '../widgets/common.dart';
+import '../widgets/entry_form.dart';
 import 'emergency_screen.dart';
+import 'log_form.dart';
 
-/// Value, "When?" and "Save" (NFR-10). Carbs, insulin, symptoms and context
-/// tags are added in DIP-29.
+/// New diary entry. Glucose is selected first, so a reading still takes three
+/// taps: value, "When?" and "Save" (NFR-10).
 class AddReadingScreen extends StatefulWidget {
   const AddReadingScreen({super.key});
 
@@ -21,8 +24,46 @@ class AddReadingScreen extends StatefulWidget {
 }
 
 class _AddReadingScreenState extends State<AddReadingScreen> {
+  /// Null means glucose.
+  LogKind? _kind;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final kind = _kind;
+    final header = ChoiceRow<LogKind?>(
+      options: {
+        null: l10n.glucose,
+        for (final kind in LogKind.values) kind: kindLabel(l10n, kind),
+      },
+      selected: kind,
+      onSelected: (value) => setState(() => _kind = value),
+    );
+    return Scaffold(
+      appBar: AppBar(title: Text(l10n.newEntry)),
+      body: SafeArea(
+        child: kind == null
+            ? _GlucoseForm(header: header)
+            : LogForm(key: ValueKey(kind), kind: kind, header: header),
+      ),
+    );
+  }
+}
+
+class _GlucoseForm extends StatefulWidget {
+  const _GlucoseForm({required this.header});
+
+  final Widget header;
+
+  @override
+  State<_GlucoseForm> createState() => _GlucoseFormState();
+}
+
+class _GlucoseFormState extends State<_GlucoseForm> {
   final _value = TextEditingController();
+  final _context = <ReadingContext>{};
   ReadingTag? _tag;
+  DateTime? _at;
   String? _error;
   bool _busy = false;
 
@@ -99,8 +140,9 @@ class _AddReadingScreenState extends State<AddReadingScreen> {
     final limits = scope.session.profile?.thresholds ?? const Thresholds();
     final reading = GlucoseReading.create(
       mmol: mmol,
-      measuredAt: DateTime.now(),
+      measuredAt: _at ?? DateTime.now(),
       tag: _tag,
+      context: {..._context},
     );
     final level = classify(reading.mmol, limits);
 
@@ -174,78 +216,77 @@ class _AddReadingScreenState extends State<AddReadingScreen> {
     final l10n = AppLocalizations.of(context);
     final unit =
         AppScope.of(context).session.profile?.unit ?? GlucoseUnit.mmol;
-    return Scaffold(
-      appBar: AppBar(title: Text(l10n.addReading)),
-      body: SafeArea(
-        child: Column(
+    return EntryForm(
+      busy: _busy,
+      onSave: _submit,
+      children: [
+        widget.header,
+        const SizedBox(height: 16),
+        AppCard(
+          child: TextField(
+            controller: _value,
+            autofocus: true,
+            textAlign: TextAlign.center,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            inputFormatters: [
+              // Up to three digits and one decimal, as on meters.
+              TextInputFormatter.withFunction(
+                (oldValue, newValue) =>
+                    RegExp(r'^\d{0,3}([.,]\d?)?$').hasMatch(newValue.text)
+                    ? newValue
+                    : oldValue,
+              ),
+            ],
+            style: const TextStyle(fontSize: 44, fontWeight: FontWeight.w800),
+            decoration: InputDecoration(
+              filled: false,
+              border: InputBorder.none,
+              enabledBorder: InputBorder.none,
+              hintText: '0',
+              labelText: '${l10n.glucoseFromMeter}, ${unit.apiValue}',
+              floatingLabelBehavior: FloatingLabelBehavior.always,
+              errorText: _error,
+              errorMaxLines: 4,
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        SectionTitle(l10n.whenMeasured),
+        ChoiceRow<ReadingTag>(
+          options: {
+            for (final tag in ReadingTag.values) tag: tagLabel(l10n, tag),
+          },
+          selected: _tag,
+          onSelected: (tag) => setState(() => _tag = tag),
+        ),
+        const SizedBox(height: 16),
+        SectionTitle(l10n.time),
+        WhenField(
+          value: _at,
+          onChanged: (value) => setState(() => _at = value),
+        ),
+        const SizedBox(height: 16),
+        SectionTitle(l10n.optionalField(name: l10n.contextTitle)),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
           children: [
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.all(20),
-                children: [
-                  AppCard(
-                    child: TextField(
-                      controller: _value,
-                      autofocus: true,
-                      keyboardType: const TextInputType.numberWithOptions(
-                        decimal: true,
-                      ),
-                      inputFormatters: [
-                        // Up to three digits and one decimal, as on meters.
-                        TextInputFormatter.withFunction(
-                          (oldValue, newValue) =>
-                              RegExp(
-                                r'^\d{0,3}([.,]\d?)?$',
-                              ).hasMatch(newValue.text)
-                              ? newValue
-                              : oldValue,
-                        ),
-                      ],
-                      style: const TextStyle(
-                        fontSize: 44,
-                        fontWeight: FontWeight.w800,
-                      ),
-                      decoration: InputDecoration(
-                        labelText: l10n.glucoseFromMeter,
-                        floatingLabelBehavior: FloatingLabelBehavior.always,
-                        suffixText: unit.apiValue,
-                        errorText: _error,
-                        errorMaxLines: 4,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-                  SectionTitle(l10n.whenMeasured),
-                  ChoiceRow<ReadingTag>(
-                    options: {
-                      for (final tag in ReadingTag.values)
-                        tag: tagLabel(l10n, tag),
-                    },
-                    selected: _tag,
-                    onSelected: (tag) => setState(() => _tag = tag),
-                  ),
-                  const SizedBox(height: 20),
-                  Text(
-                    l10n.noDoseNotice,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: AppColors.muted,
-                    ),
-                  ),
-                ],
+            for (final item in ReadingContext.values)
+              FilterChip(
+                label: Text(contextLabel(l10n, item)),
+                selected: _context.contains(item),
+                onSelected: (selected) => setState(
+                  () => selected ? _context.add(item) : _context.remove(item),
+                ),
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
-              child: BusyButton(
-                label: l10n.saveReading,
-                busy: _busy,
-                onPressed: _submit,
-              ),
-            ),
           ],
         ),
-      ),
+        const SizedBox(height: 16),
+        Text(
+          l10n.noDoseNotice,
+          style: const TextStyle(fontSize: 12, color: AppColors.muted),
+        ),
+      ],
     );
   }
 }

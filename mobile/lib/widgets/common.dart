@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../core/api_client.dart';
 import '../core/theme.dart';
 import '../domain/glucose.dart';
+import '../domain/health_log.dart';
 import '../domain/models.dart';
 import '../l10n/app_localizations.dart';
 import '../state/app_scope.dart';
@@ -165,6 +166,66 @@ String tagLabel(AppLocalizations l10n, ReadingTag tag) => switch (tag) {
   ReadingTag.bedtime => l10n.tagBedtime,
   ReadingTag.night => l10n.tagNight,
 };
+
+String contextLabel(AppLocalizations l10n, ReadingContext item) =>
+    switch (item) {
+      ReadingContext.stress => l10n.contextStress,
+      ReadingContext.sport => l10n.contextSport,
+      ReadingContext.sleep => l10n.contextSleep,
+    };
+
+String kindLabel(AppLocalizations l10n, LogKind kind) => switch (kind) {
+  LogKind.meal => l10n.kindMeal,
+  LogKind.insulin => l10n.kindInsulin,
+  LogKind.activity => l10n.kindActivity,
+  LogKind.symptom => l10n.kindSymptom,
+  LogKind.medication => l10n.kindMedication,
+};
+
+IconData kindIcon(LogKind kind) => switch (kind) {
+  LogKind.meal => Icons.restaurant,
+  LogKind.insulin => Icons.vaccines_outlined,
+  LogKind.activity => Icons.directions_run,
+  LogKind.symptom => Icons.sentiment_dissatisfied_outlined,
+  LogKind.medication => Icons.medication_outlined,
+};
+
+/// "26 Dec, 10:30" in the interface language, always with a 24-hour clock.
+String formatDateTime(BuildContext context, DateTime at) {
+  final material = MaterialLocalizations.of(context);
+  return '${material.formatShortMonthDay(at)}, ${formatTime(context, at)}';
+}
+
+String formatTime(BuildContext context, DateTime at) =>
+    MaterialLocalizations.of(context).formatTimeOfDay(
+      TimeOfDay.fromDateTime(at),
+      alwaysUse24HourFormat: true,
+    );
+
+Future<bool> confirm(
+  BuildContext context, {
+  required String text,
+  required String action,
+}) async {
+  final l10n = AppLocalizations.of(context);
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      content: Text(text),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: Text(l10n.cancel),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          child: Text(action),
+        ),
+      ],
+    ),
+  );
+  return confirmed ?? false;
+}
 
 String errorText(AppLocalizations l10n, Object error) {
   if (error is NetworkException) return l10n.errorNetwork;

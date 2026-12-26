@@ -69,12 +69,17 @@ enum ReadingTag {
   }
 }
 
+/// What may have affected the reading (FR-19).
+enum ReadingContext { stress, sport, sleep }
+
 class GlucoseReading {
   const GlucoseReading({
     required this.clientUuid,
     required this.mmol,
     required this.measuredAt,
     this.tag,
+    this.context = const {},
+    this.serverId,
     this.synced = false,
   });
 
@@ -82,11 +87,13 @@ class GlucoseReading {
     required double mmol,
     required DateTime measuredAt,
     ReadingTag? tag,
+    Set<ReadingContext> context = const {},
   }) => GlucoseReading(
     clientUuid: newUuid(),
     mmol: (mmol * 100).round() / 100,
     measuredAt: measuredAt,
     tag: tag,
+    context: context,
   );
 
   /// Created once on the phone. The server uses it to ignore repeated sends.
@@ -94,6 +101,10 @@ class GlucoseReading {
   final double mmol;
   final DateTime measuredAt;
   final ReadingTag? tag;
+  final Set<ReadingContext> context;
+
+  /// Known after the reading has been loaded from the server.
+  final String? serverId;
   final bool synced;
 
   GlucoseReading markSynced() => GlucoseReading(
@@ -101,6 +112,8 @@ class GlucoseReading {
     mmol: mmol,
     measuredAt: measuredAt,
     tag: tag,
+    context: context,
+    serverId: serverId,
     synced: true,
   );
 
@@ -110,6 +123,8 @@ class GlucoseReading {
     mmol: double.parse('${json['value_mmol']}'),
     measuredAt: DateTime.parse(json['measured_at'] as String).toLocal(),
     tag: ReadingTag.fromApi(json['tag']),
+    context: _contextFrom(json['context']),
+    serverId: json['id'] as String?,
     synced: true,
   );
 
@@ -119,14 +134,27 @@ class GlucoseReading {
     mmol: (json['mmol'] as num).toDouble(),
     measuredAt: DateTime.parse(json['measured_at'] as String).toLocal(),
     tag: ReadingTag.fromApi(json['tag']),
+    context: _contextFrom(json['context']),
+    serverId: json['server_id'] as String?,
     synced: json['synced'] == true,
   );
+
+  static Set<ReadingContext> _contextFrom(Object? json) => {
+    for (final item in ReadingContext.values)
+      if (json is Map && json[item.name] == true) item,
+  };
+
+  /// The API format: only the selected flags, or null.
+  Map<String, bool>? get contextJson =>
+      context.isEmpty ? null : {for (final item in context) item.name: true};
 
   Map<String, dynamic> toJson() => {
     'client_uuid': clientUuid,
     'mmol': mmol,
     'measured_at': measuredAt.toUtc().toIso8601String(),
     'tag': tag?.apiValue,
+    'context': contextJson,
+    'server_id': serverId,
     'synced': synced,
   };
 }

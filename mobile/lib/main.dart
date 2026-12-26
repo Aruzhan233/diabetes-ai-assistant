@@ -6,6 +6,7 @@ import 'app.dart';
 import 'core/api_client.dart';
 import 'core/config.dart';
 import 'core/local_store.dart';
+import 'state/log_controller.dart';
 import 'state/readings_controller.dart';
 import 'state/session_controller.dart';
 
@@ -19,7 +20,11 @@ void main() {
     store: store,
     syncProfileId: () => session.syncProfileId,
   );
-  runApp(DiaDosApp(session: session, readings: readings));
+  final logs = LogController(
+    api: api,
+    syncProfileId: () => session.syncProfileId,
+  );
+  runApp(DiaDosApp(session: session, readings: readings, logs: logs));
   final device = WidgetsBinding.instance.platformDispatcher.locale.languageCode;
   unawaited(_start(session, device));
 }

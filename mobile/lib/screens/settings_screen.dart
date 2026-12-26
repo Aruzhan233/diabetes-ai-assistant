@@ -8,7 +8,9 @@ import '../domain/glucose.dart';
 import '../domain/models.dart';
 import '../l10n/app_localizations.dart';
 import '../state/app_scope.dart';
+import '../state/session_controller.dart';
 import '../widgets/common.dart';
+import 'sharing_screen.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -18,7 +20,7 @@ class SettingsScreen extends StatelessWidget {
     final l10n = AppLocalizations.of(context);
     final session = AppScope.of(context).session;
     return Scaffold(
-      appBar: AppBar(title: Text(l10n.settings)),
+      appBar: AppBar(title: Text(l10n.tabProfile)),
       body: SafeArea(
         child: ListenableBuilder(
           listenable: session,
@@ -29,6 +31,49 @@ class SettingsScreen extends StatelessWidget {
             return ListView(
               padding: const EdgeInsets.all(20),
               children: [
+                Text(
+                  session.user?.email ?? '',
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 14),
+                Card(
+                  elevation: 0,
+                  color: Colors.white,
+                  margin: EdgeInsets.zero,
+                  child: Column(
+                    children: [
+                      ListTile(
+                        leading: const Icon(
+                          Icons.group_outlined,
+                          color: AppColors.primary,
+                        ),
+                        title: Text(l10n.sharingTitle),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const SharingScreen(),
+                          ),
+                        ),
+                      ),
+                      ListTile(
+                        leading: const Icon(
+                          Icons.phone_outlined,
+                          color: AppColors.primary,
+                        ),
+                        title: Text(l10n.emergencyContact),
+                        subtitle: Text(
+                          session.emergencyPhone ?? l10n.notSet,
+                        ),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => showDialog<void>(
+                          context: context,
+                          builder: (_) => _PhoneDialog(session),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 20),
                 SectionTitle(l10n.language),
                 const LanguageChoice(),
                 const SizedBox(height: 20),
@@ -279,6 +324,7 @@ class _AccountActionsState extends State<_AccountActions> {
     );
     if (deleted != true) return;
     await scope.readings.clearLocal();
+    await scope.session.setEmergencyPhone(null);
     navigator.popUntil((route) => route.isFirst);
     await scope.session.signOut();
   }
@@ -307,6 +353,72 @@ class _AccountActionsState extends State<_AccountActions> {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Phone number of a close person for the emergency screen.
+class _PhoneDialog extends StatefulWidget {
+  const _PhoneDialog(this.session);
+
+  final SessionController session;
+
+  @override
+  State<_PhoneDialog> createState() => _PhoneDialogState();
+}
+
+class _PhoneDialogState extends State<_PhoneDialog> {
+  late final _phone = TextEditingController(
+    text: widget.session.emergencyPhone,
+  );
+  String? _error;
+
+  @override
+  void dispose() {
+    _phone.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final l10n = AppLocalizations.of(context);
+    final number = _phone.text.replaceAll(RegExp(r'[\s()-]'), '');
+    if (number.isNotEmpty && !RegExp(r'^\+?\d{5,15}$').hasMatch(number)) {
+      setState(() => _error = l10n.phoneInvalid);
+      return;
+    }
+    await widget.session.setEmergencyPhone(number.isEmpty ? null : number);
+    if (mounted) Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    return AlertDialog(
+      scrollable: true,
+      title: Text(l10n.emergencyContact),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(l10n.emergencyContactHint),
+          const SizedBox(height: 14),
+          TextField(
+            controller: _phone,
+            keyboardType: TextInputType.phone,
+            decoration: InputDecoration(
+              hintText: '+7',
+              errorText: _error,
+              errorMaxLines: 2,
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(l10n.cancel),
+        ),
+        TextButton(onPressed: _save, child: Text(l10n.save)),
+      ],
     );
   }
 }

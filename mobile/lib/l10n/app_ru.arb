@@ -1,6 +1,5 @@
 {
   "@@locale": "ru",
-  "appTitle": "DiaDos",
   "retry": "Повторить",
   "cancel": "Отмена",
   "done": "Готово",
@@ -48,7 +47,6 @@
   "riskNoData": "Недостаточно данных",
   "riskNoDataText": "Это не значит, что риск низкий. Измерьте глюкозу перед сном.",
   "sessionExpired": "Войдите снова, чтобы отправить данные. Добавлять показания можно и сейчас.",
-  "settings": "Настройки",
   "levelUrgentLow": "Очень низкая",
   "levelLow": "Низкая",
   "levelInRange": "В норме",
@@ -107,7 +105,7 @@
   "timerDone": "Пора измерить глюкозу снова",
   "measureAgain": "Ввести новое показание",
   "call103": "Позвонить 103",
-  "callFailed": "Не удалось открыть телефон. Наберите 103 вручную.",
+  "callFailed": "Не удалось открыть телефон. Наберите {number} вручную.",
   "backHome": "На главную",
   "thresholds": "Границы нормы",
   "thresholdLow": "Нижняя граница",
@@ -145,5 +143,205 @@
   "enterPassword": "Введите пароль для подтверждения",
   "wrongPassword": "Неверный пароль",
   "parentSoon": "Экран родителя ещё в разработке.",
-  "useWebPanel": "Для врачей готовится отдельная веб-панель."
+  "useWebPanel": "Для врачей готовится отдельная веб-панель.",
+  "next": "Далее",
+  "skip": "Пропустить",
+  "getStarted": "Начать",
+  "introLogTitle": "Записывайте за несколько секунд",
+  "introLogText": "Глюкоза, еда, инсулин, лекарства, активность и симптомы в одном дневнике.",
+  "introTrendsTitle": "Смотрите, как меняется глюкоза",
+  "introTrendsText": "График и средние значения строятся по вашим записям.",
+  "introShareTitle": "Делитесь с теми, кому доверяете",
+  "introShareText": "Вы сами решаете, кто видит ваши данные, и можете закрыть доступ. Если вам меньше 18 лет, последнего представителя удалить нельзя.",
+  "goodMorning": "Доброе утро!",
+  "goodAfternoon": "Добрый день!",
+  "goodEvening": "Добрый вечер!",
+  "openTrends": "Открыть тренды",
+  "tabHome": "Главная",
+  "tabJournal": "Журнал",
+  "tabTrends": "Тренды",
+  "tabCoach": "Помощник",
+  "tabProfile": "Профиль",
+  "newEntry": "Новая запись",
+  "glucose": "Глюкоза",
+  "kindMeal": "Еда",
+  "kindInsulin": "Инсулин",
+  "kindActivity": "Активность",
+  "kindSymptom": "Симптом",
+  "kindMedication": "Лекарство",
+  "time": "Время",
+  "now": "Сейчас",
+  "contextTitle": "Что могло повлиять",
+  "contextStress": "Стресс",
+  "contextSport": "Спорт",
+  "contextSleep": "Сон",
+  "optionalField": "{name} (необязательно)",
+  "@optionalField": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "mealDescription": "Что вы ели",
+  "mealCarbs": "Углеводы, г",
+  "insulinDose": "Введённая доза, ед.",
+  "insulinName": "Название инсулина",
+  "insulinType": "Тип инсулина",
+  "insulinRapid": "Ультракороткий",
+  "insulinShort": "Короткий",
+  "insulinIntermediate": "Средний",
+  "insulinLong": "Длинный",
+  "insulinUltraLong": "Сверхдлинный",
+  "insulinPremixed": "Смешанный",
+  "other": "Другой",
+  "insulinUnits": "{dose} ед.",
+  "@insulinUnits": {
+    "placeholders": {
+      "dose": {
+        "type": "String"
+      }
+    }
+  },
+  "carbsGrams": "{grams} г углеводов",
+  "@carbsGrams": {
+    "placeholders": {
+      "grams": {
+        "type": "String"
+      }
+    }
+  },
+  "minutes": "{count} мин",
+  "@minutes": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "activityType": "Вид активности",
+  "durationMinutes": "Длительность, минут",
+  "intensity": "Нагрузка",
+  "intensityLow": "Лёгкая",
+  "intensityModerate": "Средняя",
+  "intensityHigh": "Высокая",
+  "symptomName": "Что вы чувствуете",
+  "severity": "Насколько сильно",
+  "severityMild": "Слабо",
+  "severityModerate": "Средне",
+  "severitySevere": "Сильно",
+  "medicationName": "Название лекарства",
+  "medicationDose": "Принятая доза",
+  "medicationUnit": "Единица, например мг или таблетка",
+  "notes": "Заметка",
+  "fillField": "Заполните поле",
+  "checkNumber": "Проверьте число",
+  "chooseOption": "Выберите вариант",
+  "entrySaved": "Запись сохранена",
+  "logNotConfirmed": "Нет связи, запись не подтверждена. Когда интернет появится, проверьте журнал, прежде чем сохранять снова.",
+  "delete": "Удалить",
+  "deleteEntryQuestion": "Удалить запись «{entry}»?",
+  "@deleteEntryQuestion": {
+    "placeholders": {
+      "entry": {
+        "type": "String"
+      }
+    }
+  },
+  "journalEmpty": "Записей пока нет.",
+  "journalNotLoaded": "Еда, инсулин и другие записи не обновились.",
+  "period1": "День",
+  "period7": "7 дней",
+  "period30": "30 дней",
+  "trendsEmpty": "За этот период нет показаний.",
+  "trendsIncomplete": "Показаны только последние 200 показаний.",
+  "chartDescription": "График глюкозы. Показаний: {count}. В норме: {percent}%.",
+  "@chartDescription": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      },
+      "percent": {
+        "type": "String"
+      }
+    }
+  },
+  "shareInRange": "показаний в диапазоне {low}–{high} {unit}. Всего показаний: {count}",
+  "@shareInRange": {
+    "placeholders": {
+      "low": {
+        "type": "String"
+      },
+      "high": {
+        "type": "String"
+      },
+      "unit": {
+        "type": "String"
+      },
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "average": "Среднее",
+  "minimum": "Минимум",
+  "maximum": "Максимум",
+  "averageByTag": "Среднее по времени измерения",
+  "coachSoon": "Помощник ещё в разработке",
+  "coachText": "Он будет объяснять ваши записи и отвечать на общие вопросы о диабете. Он не будет назначать дозы и ставить диагнозы.",
+  "alertsTitle": "Показания вне нормы",
+  "alertsHint": "Здесь ваши записи, которые вышли за границы нормы. Уведомления на телефон появятся позже.",
+  "alertsEmpty": "Таких показаний нет.",
+  "sharingTitle": "Кто видит мои данные",
+  "sharingHint": "Вы решаете, кто видит ваши записи, и можете изменить это в любой момент.",
+  "sharingEmpty": "Сейчас ваши данные видите только вы.",
+  "roleDoctor": "Врач",
+  "accessSince": "Доступ с {date}",
+  "@accessSince": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "accessFull": "Вся история",
+  "accessAlerts": "Только тревоги",
+  "doctorAccess": "Видит записи после проверки врача администратором. Изменять их не может.",
+  "stopSharing": "Закрыть доступ",
+  "revokeQuestion": "Закрыть доступ? Этот человек больше не увидит ваши записи.",
+  "lastGuardian": "Вам меньше 18 лет или дата рождения не указана, поэтому последнего представителя удалить нельзя. Можно оставить ему только тревоги.",
+  "inviteTitle": "Пригласить",
+  "inviteHint": "Код действует 24 часа и срабатывает один раз. Передайте его только этому человеку. После входа по коду он увидит всю историю, родителю её можно ограничить здесь.",
+  "inviteExpires": "Действует до {time}",
+  "@inviteExpires": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "copyCode": "Скопировать код",
+  "copied": "Скопировано",
+  "historyTitle": "История доступа",
+  "historyEmpty": "Событий пока нет.",
+  "you": "Вы",
+  "someone": "Другой пользователь",
+  "eventRead": "просмотр данных",
+  "eventEdited": "изменение записей",
+  "eventInvite": "создание кода",
+  "eventLinked": "доступ открыт",
+  "eventRevoked": "доступ закрыт",
+  "eventAccessChanged": "изменение прав",
+  "callContact": "Позвонить близкому",
+  "emergencyContact": "Телефон близкого человека",
+  "emergencyContactHint": "Кнопка звонка появится на экстренном экране. Номер хранится только на этом телефоне.",
+  "notSet": "Не указан",
+  "phoneInvalid": "Введите номер, например +77001234567",
+  "@callFailed": {
+    "placeholders": {
+      "number": {
+        "type": "String"
+      }
+    }
+  }
 }

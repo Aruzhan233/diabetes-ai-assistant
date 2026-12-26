@@ -6,16 +6,25 @@ import '../domain/models.dart';
 import '../l10n/app_localizations.dart';
 import '../state/app_scope.dart';
 import '../widgets/common.dart';
+import '../widgets/drop_logo.dart';
 import 'add_reading_screen.dart';
+import 'alerts_screen.dart';
 import 'login_screen.dart';
-import 'settings_screen.dart';
 
 class HomeScreen extends StatelessWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({super.key, required this.onOpenTrends});
+
+  final VoidCallback onOpenTrends;
 
   void _open(BuildContext context, Widget screen) => Navigator.of(
     context,
   ).push(MaterialPageRoute<void>(builder: (_) => screen));
+
+  String _greeting(AppLocalizations l10n, int hour) {
+    if (hour >= 5 && hour < 12) return l10n.goodMorning;
+    if (hour >= 12 && hour < 18) return l10n.goodAfternoon;
+    return l10n.goodEvening;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -30,81 +39,84 @@ class HomeScreen extends StatelessWidget {
         final today = readings.items
             .where((r) => DateUtils.isSameDay(r.measuredAt, now))
             .length;
+        final pending = readings.pendingCount;
         return Scaffold(
           appBar: AppBar(
+            centerTitle: false,
             title: Text(
-              MaterialLocalizations.of(context).formatMediumDate(now),
+              _greeting(l10n, now.hour),
+              style: const TextStyle(fontWeight: FontWeight.w800),
             ),
             actions: [
               IconButton(
-                tooltip: l10n.settings,
-                onPressed: () => _open(context, const SettingsScreen()),
-                icon: const Icon(Icons.settings_outlined),
+                tooltip: l10n.alertsTitle,
+                onPressed: () => _open(context, const AlertsScreen()),
+                icon: const Icon(Icons.notifications_outlined),
               ),
             ],
           ),
-          body: SafeArea(
-            child: Column(
-              children: [
-                Expanded(
-                  child: ListView(
-                    padding: const EdgeInsets.all(20),
-                    children: [
-                      if (session.needsSignIn) ...[
-                        AppCard(
-                          color: AppColors.neutralBackground,
-                          child: Column(
-                            children: [
-                              Text(l10n.sessionExpired),
-                              TextButton(
-                                onPressed: () => _open(
-                                  context,
-                                  LoginScreen(email: session.user?.email ?? ''),
-                                ),
-                                child: Text(l10n.signIn),
+          body: Column(
+            children: [
+              Expanded(
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+                  children: [
+                    if (session.needsSignIn) ...[
+                      AppCard(
+                        color: AppColors.warningBackground,
+                        child: Column(
+                          children: [
+                            Text(l10n.sessionExpired),
+                            TextButton(
+                              onPressed: () => _open(
+                                context,
+                                LoginScreen(email: session.user?.email ?? ''),
                               ),
-                            ],
-                          ),
+                              child: Text(l10n.signIn),
+                            ),
+                          ],
                         ),
-                        const SizedBox(height: 14),
-                      ],
-                      _LatestCard(
-                        reading: readings.latest,
-                        unit: session.profile?.unit ?? GlucoseUnit.mmol,
-                        limits:
-                            session.profile?.thresholds ?? const Thresholds(),
                       ),
                       const SizedBox(height: 14),
-                      const _RiskCard(),
-                      const SizedBox(height: 14),
-                      Row(
+                    ],
+                    _LatestCard(
+                      reading: readings.latest,
+                      unit: session.profile?.unit ?? GlucoseUnit.mmol,
+                      limits: session.profile?.thresholds ?? const Thresholds(),
+                    ),
+                    const SizedBox(height: 14),
+                    const _RiskCard(),
+                    const SizedBox(height: 14),
+                    AppCard(
+                      child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Expanded(
-                            child: _Counter(l10n.readingsToday, today),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: _Counter(
-                              l10n.waitingToSend,
-                              readings.pendingCount,
+                          Text('${l10n.readingsToday}: $today'),
+                          if (pending > 0)
+                            Text('${l10n.waitingToSend}: $pending'),
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: TextButton.icon(
+                              onPressed: onOpenTrends,
+                              icon: const Icon(Icons.show_chart),
+                              label: Text(l10n.openTrends),
                             ),
                           ),
                         ],
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
-                  child: FilledButton.icon(
-                    onPressed: () => _open(context, const AddReadingScreen()),
-                    icon: const Icon(Icons.add),
-                    label: Text(l10n.addReading),
-                  ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+                child: FilledButton.icon(
+                  onPressed: () => _open(context, const AddReadingScreen()),
+                  icon: const Icon(Icons.add),
+                  label: Text(l10n.addReading),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         );
       },
@@ -129,22 +141,22 @@ class _LatestCard extends StatelessWidget {
     final reading = this.reading;
     if (reading == null) return AppCard(child: Text(l10n.noReadings));
 
-    final material = MaterialLocalizations.of(context);
     final tag = reading.tag;
     // The date is always shown, so an old reading does not look current.
     final details = [
       if (tag != null) tagLabel(l10n, tag),
-      material.formatShortMonthDay(reading.measuredAt),
-      material.formatTimeOfDay(
-        TimeOfDay.fromDateTime(reading.measuredAt),
-        alwaysUse24HourFormat: true,
-      ),
+      formatDateTime(context, reading.measuredAt),
     ].join(' · ');
     return AppCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SectionTitle(l10n.latestReading),
+          Row(
+            children: [
+              Expanded(child: SectionTitle(l10n.latestReading)),
+              const DropLogo(size: 40),
+            ],
+          ),
           Text.rich(
             TextSpan(
               text: unit.format(reading.mmol),
@@ -179,7 +191,7 @@ class _RiskCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     return AppCard(
-      color: AppColors.neutralBackground,
+      color: AppColors.primaryLight,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -194,28 +206,4 @@ class _RiskCard extends StatelessWidget {
       ),
     );
   }
-}
-
-class _Counter extends StatelessWidget {
-  const _Counter(this.label, this.value);
-
-  final String label;
-  final int value;
-
-  @override
-  Widget build(BuildContext context) => AppCard(
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          style: const TextStyle(fontSize: 12, color: AppColors.muted),
-        ),
-        Text(
-          '$value',
-          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
-        ),
-      ],
-    ),
-  );
 }
