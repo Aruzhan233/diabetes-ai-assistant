@@ -4,7 +4,7 @@ This section shows how the requirements are turned into a system design. It cont
 
 ## 1. Architectural overview
 
-Diabetes AI Assistant is a client–server system. Two clients built from one Flutter code base – the mobile app for patients and parents and the web panel for doctors and administrators – work with one FastAPI backend through a REST API over HTTPS. The backend is a modular monolith: one deployable service divided into core services and AI modules with clear boundaries. All health data is stored in one PostgreSQL database on servers in Kazakhstan. Two external services are used: Firebase Cloud Messaging for push alerts and an LLM provider API for the AI coach. The risk model is trained offline on the CITY dataset and deployed as a versioned model file.
+Diabetes AI Assistant is a client–server system. Two clients built from one Flutter code base – the mobile app for patients and parents and the web panel for doctors and administrators – work with one FastAPI backend through a REST API over HTTPS. The backend is a modular monolith: one deployable service divided into core services and AI modules with clear boundaries. All health data is stored in one PostgreSQL database on servers in Kazakhstan. Two external services are used: Firebase Cloud Messaging for push alerts and an LLM provider API for the AI coach. The risk model is trained offline on the CITY dataset (synthetic simglucose data is the fallback if access is late) and deployed as a versioned model file.
 
 *Table 1 – Key architectural decisions*
 
@@ -17,6 +17,14 @@ Diabetes AI Assistant is a client–server system. Two clients built from one Fl
 | AD-5 | The AI coach is isolated: input guardrails, anonymiser, RAG, output filter | No names, IDs or glucose history leave the backend; no doses or diagnoses | FR-17, NFR-07 |
 | AD-6 | The bolus calculator is a deterministic module outside the AI modules | The dose comes only from the doctor-set ratio and is unit-tested | FR-13 |
 | AD-7 | Model training is offline and not deployed | Reproducible evaluation (B0, B1, M1, R1); CITY data is not stored on the production server | FR-14, NFR-06 |
+| AD-8 | The guideline index for RAG is a local file index (text fragments, embeddings and source references), loaded into memory by the AI coach | The set of guideline excerpts is small and changes rarely, so an exact search in memory is enough; the evaluation C2 can be repeated on a fixed index version. Details below | FR-17, NFR-07 |
+| AD-9 | Scheduled jobs run with APScheduler in a separate single process that uses the backend image | Reminders and the bedtime risk run need only a timer; no message broker has to be deployed. Details below | FR-14, FR-18 |
+
+*Why a file index and not pgvector (AD-8).* pgvector would keep everything in one database, but it needs a different PostgreSQL image than the `postgres:16` used now, a new extension in development, CI and production, and an extra migration. It pays off with a large or often updated collection, or when the search must be combined with patient data. Neither applies here: the index contains only guideline text and never patient data (AD-5). The index is built by a script and is not committed, because guideline texts are protected by copyright; the repository keeps the script and the list of sources. The retrieval code is placed behind one function, so pgvector can replace the file later.
+
+*Why APScheduler and not Celery or cron (AD-9).* Celery needs a broker such as Redis and separate workers, which is too much for two kinds of jobs. System cron works outside the application, so it does not share the settings, the tests and the logs. APScheduler is a Python library and runs the same service code. It runs in its own container with exactly one instance, because a scheduler inside the API process would send a reminder several times if the API had several workers. The reminder table stays the source of truth, and each job records what has been sent, so a restart does not repeat it.
+
+AD-8 and AD-9 are design decisions; the modules are not implemented yet (DIP-32, DIP-34 and the reminders).
 
 ## 2. System context diagram
 ![Figure 1 – System context diagram](images/architecture/figure-1-system-context.png)
@@ -112,6 +120,22 @@ Endpoints, access rules, field schemas and the status of each validation limit a
 
 Alert routing is defined in one function, alert_recipients() in app/services/alert_routing.py. Recipients are the profile's owner (if the account is active) and parents with an active link that meets the consent rule. Deleted accounts, revoked links and doctors (FR-12) are never recipients. The future alert dispatcher must take its recipients only from this function, at send time.
 
+### Implementation status of the clients
+
+*Table 2c – Mobile app status (DIP-28, DIP-29)*
+
+| Part | Where | Status |
+| --- | --- | --- |
+| Units, input check, classification, trends | mobile/lib/domain/ | Done |
+| Encrypted local storage and offline queue for glucose readings, resend by client_uuid | mobile/lib/core/, mobile/lib/state/ | Done |
+| Screens: sign-in, onboarding, home, new entry, emergency, diary, trends, access and consent, profile (RU, KK, EN) | mobile/lib/screens/ | Done |
+| Offline queue for meals, insulin and other log entries | — | Not possible yet: log entries have no client_uuid |
+| Automatic token refresh | — | Waits for an endpoint (DIP-23) |
+| Push alerts, delivery status, parent view | — | Planned (DIP-26, DIP-30) |
+| Doctor web panel | — | Planned (DIP-33) |
+
+The local rule check opens the emergency screen before the reading is saved or sent. The limit of 3.0 mmol/L is fixed: personal thresholds do not change it, and the lower personal limit cannot be set below 3.9 mmol/L.
+
 ## 6. Key scenario: critical low reading at bedtime
 ![Figure 5 – Sequence diagram for a critical low reading](images/architecture/figure-5-sequence-critical-low.png)
 
@@ -165,7 +189,7 @@ Table 3 traces each functional requirement through the diagrams to its test. Tab
 
 ## 8. Open points for pre-defense 2
 
-- **To decide:** where to keep the guideline index for RAG (pgvector in PostgreSQL or a file index); which library runs scheduled jobs.
+- **Decided for pre-defense 2:** the guideline index for RAG is a file index (AD-8), and scheduled jobs run with APScheduler (AD-9).
 - **To confirm with a doctor (health log limits):** the DIP-25 API uses temporary technical limits that are not clinical rules: insulin dose maximum (1000 units) and precision (none), the list of insulin types, medication dose units (free text) and maximum, meal and activity limits, and the thresholds of the glucose unit mix-up check. Bread units (FR-03) are not implemented; meals are recorded in carbohydrate grams. The full list is in docs/backend_auth.md.
 - **Future requirement – permanent erasure of medical history:** not implemented. Account deletion keeps the profile and the history, so a request to erase health data completely cannot yet be fulfilled. Before it is built, it needs a legal review of Kazakhstan's personal-data and medical-record retention rules: which records must be kept and for how long, and who may authorise erasure. It also needs an admin-only, audited process that keeps the audit trail of the erasure itself.
 - **Out of scope for the MVP:** glucometer and CGM synchronisation (future development; manual glucose entry stays in scope). The AI coach remains in the MVP.
