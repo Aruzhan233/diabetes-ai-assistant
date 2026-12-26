@@ -446,7 +446,9 @@ def access_history(
                 AuditLog.actor_id == actor.id,
                 AuditLog.target_id.in_(targets),
             ),
-            AuditLog.action.like("medical.%") | AuditLog.action.like("sharing.%"),
+            AuditLog.action.like("medical.%")
+            | AuditLog.action.like("health.%")
+            | AuditLog.action.like("sharing.%"),
         )
         .order_by(AuditLog.at.desc())
         .limit(200)

@@ -24,6 +24,7 @@ from app.models.audit_log import AuditLog
 from app.models.care_link import CareLink
 from app.models.device_token import DeviceToken
 from app.models.glucose_reading import GlucoseReading
+from app.models.health_record_revision import HealthRecordRevision
 from app.models.invite_code import InviteCode
 from app.models.log_entry import LogEntry
 from app.models.patient_profile import PatientProfile
@@ -62,6 +63,7 @@ ALL_TABLES = [
     "alert",
     "alert_delivery",
     "audit_log",
+    "health_record_revision",
 ]
 MEDICAL_TABLES = [
     "glucose_reading",
@@ -70,6 +72,7 @@ MEDICAL_TABLES = [
     "reminder",
     "alert",
     "alert_delivery",
+    "health_record_revision",
 ]
 
 # Same body as migration 7bc852a31982: the API test schema is built with
@@ -180,18 +183,49 @@ def add_link(
 
 
 def add_history(engine, profile_id: UUID, recipient_id: UUID) -> None:
-    """One row of every medical table, with an alert delivered to ``recipient_id``."""
+    """One row of every medical table, with an alert delivered to ``recipient_id``.
+
+    ``recipient_id`` also entered the reading and soft-deleted the log entry
+    (DIP-25 metadata and revisions), so deleting that account must keep them.
+    """
     with Session(engine) as db:
+        now = datetime.now(UTC)
         reading = GlucoseReading(
             profile_id=profile_id,
             client_uuid=uuid4(),
             value_mmol=Decimal("3.10"),
-            measured_at=datetime.now(UTC),
+            measured_at=now,
+            created_by_id=recipient_id,
         )
+        entry = LogEntry(
+            profile_id=profile_id,
+            kind="meal",
+            value="stage-4",
+            created_by_id=recipient_id,
+            deleted_at=now,
+            deleted_by_id=recipient_id,
+        )
+        db.add_all([reading, entry])
+        db.flush()
         db.add_all(
             [
-                reading,
-                LogEntry(profile_id=profile_id, kind="meal", value="stage-4"),
+                HealthRecordRevision(
+                    record_type="glucose_reading",
+                    record_id=reading.id,
+                    profile_id=profile_id,
+                    operation="create",
+                    actor_id=recipient_id,
+                    after={"value_mmol": "3.10"},
+                ),
+                HealthRecordRevision(
+                    record_type="log_entry",
+                    record_id=entry.id,
+                    profile_id=profile_id,
+                    operation="delete",
+                    actor_id=recipient_id,
+                    before={"deleted_at": None},
+                    after={"deleted_at": now.isoformat()},
+                ),
                 RiskPrediction(
                     profile_id=profile_id,
                     night_date=TODAY,

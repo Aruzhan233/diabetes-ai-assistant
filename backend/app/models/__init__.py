@@ -4,6 +4,7 @@ from app.models.audit_log import AuditLog
 from app.models.care_link import CareLink
 from app.models.device_token import DeviceToken
 from app.models.glucose_reading import GlucoseReading
+from app.models.health_record_revision import HealthRecordRevision
 from app.models.invite_code import InviteCode
 from app.models.log_entry import LogEntry
 from app.models.patient_profile import PatientProfile
@@ -19,6 +20,7 @@ __all__ = [
     "CareLink",
     "DeviceToken",
     "GlucoseReading",
+    "HealthRecordRevision",
     "InviteCode",
     "LogEntry",
     "PatientProfile",
