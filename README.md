@@ -526,21 +526,6 @@ Items in this list that depend on the alert engine or the AI modules describe th
 
 ---
 
-## Use of AI
-
-AI is part of the product (see [AI methodology](#ai-methodology-research-component)), and AI assistants were also used as tools during development. This section describes the second use.
-
-| Work | Tool | How it was used | How it was checked |
-|---|---|---|---|
-| Mobile app (DIP-28, DIP-29) | Claude (Anthropic) | Drafting the Flutter code, translations and tests from the YouTrack acceptance criteria, the backend code and the team design | `flutter analyze`, `flutter test`, a run on the iOS simulator against the local backend, CI, pull request review |
-| README and project documents (DIP-21) | Claude (Anthropic) | Finding differences between the documents, YouTrack and the code; drafting the updates | Read by the author, pull request review |
-
-Rules:
-
-- The author of a pull request is responsible for its content, whatever tool was used, and must be able to explain it.
-- Clinical thresholds come from the ADA Standards of Care, not from an AI assistant.
-- No passwords, keys or real patient data are given to AI assistants.
-
 ## Project management
 
 - Tasks are tracked in [YouTrack, project DIP](https://diabetes-ai-diploma.youtrack.cloud/projects/DIP). Every task has one assignee.
